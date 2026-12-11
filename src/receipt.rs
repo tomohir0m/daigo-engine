@@ -171,13 +171,27 @@ pub fn load_key(path: &Path) -> Result<SigningKey> {
 /// Writes the secret key to `path` and the public key to `path.pub`.
 pub fn keygen(path: &Path) -> Result<(String, PathBuf)> {
     let key = SigningKey::generate(&mut rand::rngs::OsRng);
-    std::fs::write(path, hex::encode(key.to_bytes()))?;
+    write_secret(path, hex::encode(key.to_bytes()).as_bytes())?;
     let pk = hex::encode(key.verifying_key().to_bytes());
     let mut pub_path = path.as_os_str().to_owned();
     pub_path.push(".pub");
     let pub_path = PathBuf::from(pub_path);
     std::fs::write(&pub_path, &pk)?;
     Ok((pk, pub_path))
+}
+
+/// Writes a file readable and writable by the owner only (0600 on Unix), also when it already exists.
+fn write_secret(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(path)?;
+    #[cfg(unix)]
+    f.set_permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600))?;
+    f.write_all(data)?;
+    Ok(())
 }
 
 /// A trusted public key: hex, or a file holding hex.

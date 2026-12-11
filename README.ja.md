@@ -494,7 +494,7 @@ query plan(executed("req4")) @budget(max_steps: 3)
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- エンドツーエンド: `tests/run_tests.py`、199 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 178 件です（`DAIGO=パス python3 tests/run_tests.py`）。
+- エンドツーエンド: `tests/run_tests.py`、200 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 179 件です（`DAIGO=パス python3 tests/run_tests.py`）。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）

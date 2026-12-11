@@ -383,7 +383,7 @@ Four modules (`sec.core`, `ops.prod_guard`, `data.ctx`, `ops.runbook`) plus two 
 ## Tests
 
 - Unit tests (`cargo test`): 14 tests (13 without `l3`).
-- End-to-end tests (`tests/run_tests.py`): 199 tests (178 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (170 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/` (English), checks that `--lang en` and `--lang ja` give the same JSON shape and exit codes, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
+- End-to-end tests (`tests/run_tests.py`): 200 tests (179 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (170 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/` (English), checks that `--lang en` and `--lang ja` give the same JSON shape and exit codes, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
 
 ## Not yet implemented
 

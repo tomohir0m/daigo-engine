@@ -359,7 +359,11 @@ tmp = tempfile.mkdtemp()
 try:
     st = os.path.join(tmp, "state")
     key = os.path.join(tmp, "key.hex")
+    open(key, "w").close()
+    os.chmod(key, 0o644)
     run("keygen", key)
+    if os.name == "posix":
+        check("keygen: 秘密鍵は所有者だけが読み書きできる（既存のファイルも 0600 に）", os.stat(key).st_mode & 0o777 == 0o600, oct(os.stat(key).st_mode))
     pub = key + ".pub"
     out = json.loads(run("abduce", 'allow("req4")', K, *V, "--sign", key, "--state", st, "--json").stdout)
     rp = out["receipt_path"]
