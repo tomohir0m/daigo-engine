@@ -18,6 +18,20 @@ The name comes from the 1980s Fifth Generation Computer Systems project (*daigo*
 - Knowledge model: provenance, bi-temporal validity (`@valid` + append-only recording/retraction times), authority hierarchies with `sealed` rules, versioned modules, and lazy external predicates.
 - Audit trail: ed25519-signed Decision Receipts with offline deterministic replay.
 
+Rules are written in one `.daigo` syntax (`when ... unless ...`). The kernel routes automatically to Datalog, `clingo`, or `z3` as needed; policy authors do not write solver-specific code.
+
+## When to use it (vs OPA / Cedar)
+
+For straightforward binary allow/deny authorization, mature engines like OPA or AWS Cedar are the better choice. DaigoEngine targets cases where binary evaluation is not enough:
+
+| Need | OPA / Cedar | DaigoEngine |
+| --- | --- | --- |
+| Missing inputs | error or partial residual | minimum-cost question tree (`abduce`) |
+| Unconfirmed guesses | treated as regular input | tracked as `assume` (`requires_confirmation`) |
+| Conflicts / failures | deny verdict | MUS + weighted minimal repair (`diagnose`) |
+| Multi-step actions | out of scope | `verify-plan` and `plan` |
+| Time & audit | external tooling | built-in bi-temporal store & signed replay |
+
 ## Architecture
 
 | Layer | Implementation |
