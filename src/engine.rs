@@ -1,12 +1,13 @@
 //! Native Datalog kernel: stratified negation (`unless`), three-valued holes,
 //! authority-restricted copies for sealed rules, semi-naive evaluation and proofs.
 
+use crate::contract::Code;
 use crate::ext::Ext;
 use crate::ir::*;
 use crate::kb::*;
 use crate::syntax::value_text;
 use crate::util::{format_date, parse_date};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -252,7 +253,7 @@ impl Compiled {
         if let Some(&p) = self.pred_ids.get(name) {
             let have = self.preds[p as usize].arity;
             if have != arity {
-                bail!("述語 {name} の引数の数が合いません（{have} と {arity}）");
+                bail_code!(Code::InvalidKb, "述語 {name} の引数の数が合いません（{have} と {arity}）");
             }
             return Ok(p);
         }
@@ -267,7 +268,7 @@ impl Compiled {
             Term::Var { name } => CTerm::Var(vm.get(name)),
             Term::Const { value } => CTerm::Const(self.syms.to_v(value)?),
             Term::Hole { name } => {
-                let h = *self.hole_ids.get(name).ok_or_else(|| anyhow!("?{name} は宣言されていません"))?;
+                let h = *self.hole_ids.get(name).ok_or_else(|| err_code!(Code::InvalidKb, "?{name} は宣言されていません"))?;
                 self.holes_used.insert(h);
                 CTerm::Hole(h)
             }
@@ -282,7 +283,7 @@ impl Compiled {
             let mut hs = vec![];
             term_holes(t, &mut hs);
             if !hs.is_empty() {
-                bail!("hole は比較の中だけで使えます（{}）", a.pred);
+                bail_code!(Code::InvalidKb, "hole は比較の中だけで使えます（{}）", a.pred);
             }
             args.push(self.cterm(t, vm)?);
         }
@@ -375,7 +376,7 @@ impl Compiled {
                 }
             };
             let free: Vec<String> = vs.into_iter().filter(|v| !bound.contains(v)).collect();
-            bail!("{what}: 変数 {} の値が条件から決まりません（安全でないルール）", free.join(", "));
+            bail_code!(Code::InvalidKb, "{what}: 変数 {} の値が条件から決まりません（安全でないルール）", free.join(", "));
         }
         Ok((out, bound))
     }
@@ -432,11 +433,11 @@ impl Compiled {
         let mut hv = vec![];
         head.args.iter().for_each(|t| term_vars(t, &mut hv));
         if let Some(v) = hv.iter().find(|v| !bound.contains(*v)) {
-            bail!("{id}: 結論の変数 {v} が条件で決まりません（安全でないルール）");
+            bail_code!(Code::InvalidKb, "{id}: 結論の変数 {v} が条件で決まりません（安全でないルール）");
         }
         let h = self.catom(head, &mut vm)?;
         if self.preds[h.pred as usize].external {
-            bail!("{id}: external 述語 {} は結論にできません", head.pred);
+            bail_code!(Code::InvalidKb, "{id}: external 述語 {} は結論にできません", head.pred);
         }
         self.rules.push(CRule { id: id.to_string(), origin, head: h, body, var_names: vm.names, level, sealed, copy: false, item, masks: vec![] });
         Ok(())
@@ -565,11 +566,11 @@ pub fn compile(kb: &Kb, opts: &CompileOpts, syms: Arc<Syms>) -> Result<Compiled>
         }
         let p = c.pred(&f.fact.atom.pred, f.fact.atom.args.len())?;
         if c.preds[p as usize].external {
-            bail!("external 述語 {} に fact は書けません", f.fact.atom.pred);
+            bail_code!(Code::InvalidKb, "external 述語 {} に fact は書けません", f.fact.atom.pred);
         }
         let tuple = f.fact.atom.args.iter().map(|t| match t {
             Term::Const { value } => c.syms.to_v(value),
-            _ => Err(anyhow!("fact の引数は値だけです")),
+            _ => Err(err_code!(Code::InvalidKb, "fact の引数は値だけです")),
         });
         let tuple: Vec<V> = tuple.collect::<Result<_>>()?;
         c.base.push(Base { pred: p, tuple: tuple.into(), origin: BaseOrigin::Fact(i), item: f.id.clone(), level: f.level, unconfirmed: false });
@@ -587,7 +588,7 @@ pub fn compile(kb: &Kb, opts: &CompileOpts, syms: Arc<Syms>) -> Result<Compiled>
             .iter()
             .map(|t| match t {
                 Term::Const { value } => c.syms.to_v(value),
-                _ => Err(anyhow!("assume の引数は値だけです")),
+                _ => Err(err_code!(Code::InvalidKb, "assume の引数は値だけです")),
             })
             .collect::<Result<_>>()?;
         let level = if a.a.confirmed { top } else { 0 };
@@ -1273,7 +1274,7 @@ impl Compiled {
         let mut model = Model { c: self.new_db(cfg), p: if two { Some(self.new_db(cfg)) } else { None }, conds: BTreeSet::new(), partial: None, tuples: 0, unknown_holes: unknown };
         if !self.stratified {
             if two {
-                bail!("unless の循環があるため ASP で解きますが、未回答の hole（{}）があると解けません", model.unknown_holes.iter().map(|h| self.hole_short(*h)).collect::<Vec<_>>().join(", "));
+                bail_code!(Code::SolverError, "unless の循環があるため ASP で解きますが、未回答の hole（{}）があると解けません", model.unknown_holes.iter().map(|h| self.hole_short(*h)).collect::<Vec<_>>().join(", "));
             }
             crate::asp::stable_into(self, cfg, &mut model)?;
             return Ok(model);

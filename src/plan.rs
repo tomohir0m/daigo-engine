@@ -2,13 +2,14 @@
 //! A state is the set of facts; an action removes `del` and adds `add`, then everything is re-derived.
 //! Hard constraints are invariants: a step may not introduce a violation that the start state did not have.
 
+use crate::contract::{Code, CodeExt};
 use crate::diagnose::{why_not, Attempt};
 use crate::engine::*;
 use crate::ir::*;
 use crate::kb::{KAction, KFact, Kb};
 use crate::ops::*;
 use crate::syntax::atom_text;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
@@ -95,15 +96,15 @@ struct Call {
 }
 
 fn call(kb: &Kb, a: &Atom) -> Result<Call> {
-    let act = kb.find_action(&a.pred)?.clone();
+    let act = kb.find_action(&a.pred).code(Code::InvalidGoal)?.clone();
     if a.args.len() != act.a.params.len() {
-        bail!("{} の引数は {} 個です（{}）", act.id, act.a.params.len(), act.a.params.join(", "));
+        bail_code!(Code::InvalidGoal, "{} の引数は {} 個です（{}）", act.id, act.a.params.len(), act.a.params.join(", "));
     }
     let mut args = vec![];
     for t in &a.args {
         match t {
             Term::Const { value } => args.push(value.clone()),
-            _ => bail!("{}: 行動の引数には値を書いてください", atom_text(a)),
+            _ => bail_code!(Code::InvalidGoal, "{}: 行動の引数には値を書いてください", atom_text(a)),
         }
     }
     let text = atom_text(&Atom { pred: act.id.clone(), args: a.args.clone() });

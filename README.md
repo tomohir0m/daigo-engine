@@ -152,7 +152,7 @@ daigo serve --mcp packs/iam_guard/kb [--db store.db] [--receipt --sign key]
 | `verify_plan` | 行動列の事前検証（`steps`、`goal`） |
 | `plan` | 最小コストの行動列（`goal`、`max_steps`） |
 
-各ツールは `answers`（hole への回答）と `valid_at` を受け取ります。結果は、日本語の説明（`content`）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
+各ツールは `answers`（hole への回答）、`valid_at`、`input`（`--input-json` と同じ形の事実・仮定・回答。その呼び出しだけに効く）を受け取ります。`infer` と `verify_plan` は `verdict: true` で判定だけを返します（`structuredContent` は `daigo.verdict/1`）。結果は、日本語の説明（`content`）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
 
 MCP クライアントの設定例（`mcpServers` の形式で設定するクライアントの場合）:
 
@@ -197,6 +197,42 @@ LLM は翻訳だけをします。判定、数値、証明木はすべてカー�
 - **再生:** 翻訳結果は `l3.input` モジュールとして知識ベースに加えてから実行します。そのため Receipt は LLM なしで再生できます。`--save-input` でモジュールを保存でき、`--translate-only` で翻訳と検査だけをします。
 
 qwen2.5:3b（ローカル、RTX 2080 Ti）では、例を渡すと、依頼の判定、行動列の検証、事実の照会、範囲外の判定を 1 回目で正しく翻訳できました（1 件 1 秒前後）。「許可されない依頼はどれ？」を、変数でなく既知の依頼 ID に翻訳するような誤りは残ります。カーネルの検査で防げるのは、入力や知識ベースと食い違う誤りだけです。
+
+### 構造化された入力（--input-json）と判定（--verdict）
+
+フックやほかのプログラムから、その場の状況を事実として渡して判定させるための機能です。
+
+```sh
+echo '{"facts": [{"pred": "request", "args": ["h1", "alice", "read", "prod", "orders"]}], "source": "hook"}'   | daigo infer 'allow("h1")' packs/iam_guard/kb --input-json - --verdict --json
+```
+
+- **入力の形:** `{"facts": [...], "assumptions": [...], "answers": {...}, "source": "..."}` です（`schemas/input.schema.json`）。
+  - `facts`: 事実。各要素は `{"pred", "args", "location"?}` です。述語名は、一意ならモジュール名を省略できます。
+  - `assumptions`: 未確認の仮定。これに依存する結論は要確認になります。`reason` を書けます。
+  - `answers`: hole への回答。`-a` と併用でき、`-a` が優先されます。
+  - `source`: 証明木に記録する出どころ（既定は `input`）。
+- **書けない述語:** ルールで導かれる述語（`allow` など）と外部データの述語は `invalid_input` で拒否します。入力から結論そのものを差し込めないようにするためです。型や引数の数も検査します。
+- **受け取り方:** `-` なら標準入力から読みます。照会の操作と `run` で使えます。`diff` では使えません。
+- **Receipt:** 入力は `daigo.input` モジュールとして Receipt のスナップショットに入るので、入力ファイルがなくても再生できます。
+- **判定（`--verdict`）:** `infer` と `verify-plan` に付けると、`allow` / `deny` / `needs_confirmation` だけを返します（JSON は `daigo.verdict/1`）。終了コードは 0 / 1 / 4 です。
+
+| 操作 | allow | deny | needs_confirmation |
+| --- | --- | --- | --- |
+| `infer` | ゴールが確定して成り立つ | 成り立たない | 未回答の hole しだい、または未確認の仮定に依存 |
+| `verify-plan` | すべての手順が通る | 手順が通らない（違反した制約を `violations` に） | 未回答の hole しだい、または未確認の仮定に依存 |
+
+- 予算の上限で探索を打ち切ったときは、allow や deny を返さず、必ず `needs_confirmation` にします。
+- `needs_confirmation` のときは `unanswered_holes` に未回答の hole を入れます。聞く順番は `abduce` で求められます。
+
+**遅延の目安:** iam_guard パックで 1 回ずつ起動したときの中央値です（WSL、知識ベースは Linux 側のファイルシステム）。
+
+| 呼び出し | 中央値 |
+| --- | --- |
+| `infer --verdict --input-json -` | 約 29 ms |
+| `verify-plan --verdict` | 約 50 ms |
+
+- 大半は z3 の起動（1 回約 14 ms）です。1 回の実行の中では、z3 のプロセスを使い回します。
+- 呼び出しごとに起動する使い方で足ります。もっと速くしたいときは、`daigo serve --mcp` で常駐させてください。
 
 ### 外部コマンド（exec:）
 
@@ -256,6 +292,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 | --- | --- | --- |
 | CLI の `--json` 出力 | 各出力の `schema`（例: `daigo.infer/1`） | 形式は `schemas/<名前>.schema.json` |
 | エラー | `daigo.error/1` | エラーコードと終了コード |
+| 構造化された入力 | — | `--input-json` と MCP の `input`。`schemas/input.schema.json` |
 | 終了コード | — | 下の表 |
 | MCP | 同上 | ツール定義と、`structuredContent`（CLI の `--json` と同じ形） |
 | Daigo IR | 各モジュールの `ir_version`（今は 1） | `schemas/ir.schema.json` と `.daigo` 構文 |
@@ -275,7 +312,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 - `op` は照会の操作（infer、abduce、diagnose、audit、verify_plan、plan）だけに付きます。
 - `receipt` と `receipt_path` は `--receipt` のときだけ付きます。
 - `run` は `{"schema": "daigo.run/1", "result": {"results": [各照会の JSON, ...]}}` です。
-- 版つきの JSON を出すコマンドは、照会の操作のほか `ask`（`l3` のとき）、`diff`、`replay`、`run`、`store load / assert / retract / log`、`keygen` です。`parse` は IR そのもの（`ir_version` つき）を出します。
+- 版つきの JSON を出すコマンドは、照会の操作のほか `--verdict`（`daigo.verdict/1`）、`ask`（`l3` のとき）、`diff`、`replay`、`run`、`store load / assert / retract / log`、`keygen` です。`parse` は IR そのもの（`ir_version` つき）を出します。
 - `daigo schema` でスキーマの一覧を、`daigo schema infer` で 1 つを、`daigo schema --out schemas` ですべてを書き出せます。
 - 新しい版の IR や Receipt を古いエンジンに渡すと、`unsupported_version` で止まります。
 
@@ -283,11 +320,11 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 
 | コード | 意味 | 返すとき |
 | --- | --- | --- |
-| 0 | 正常 | 成功した。判定を終了コードに反映しないコマンドでは、判定によらず 0（`infer` が成り立たないときも 0） |
-| 1 | 論理的な NG | `verify-plan` が NG、`audit` にエラー、`diff --fail-on-change` で変化あり、`replay` が不一致・署名 NG |
+| 0 | 正常・許可 | 成功した。`--verdict` で allow。判定を終了コードに反映しないコマンドでは、判定によらず 0（`--verdict` なしの `infer` は、成り立たないときも 0） |
+| 1 | 論理的な NG・拒否 | `--verdict` で deny、`verify-plan` が NG、`audit` にエラー、`diff --fail-on-change` で変化あり、`replay` が不一致・署名 NG |
 | 2 | 引数・入力のエラー | 下の表のエラーコードのうち、入力に関するもの |
 | 3 | 実行時のエラー | ソルバ、LLM、外部データ、ストア、入出力、内部のエラー。`ask` の翻訳が失敗したとき（結果の JSON は出す） |
-| 4 | 未確定・要確認 | `verify-plan` が未回答の hole しだい（`unknown`）、または `ok` でも未確認の仮定に依存するとき |
+| 4 | 未確定・要確認 | `--verdict` で needs_confirmation。`verify-plan` が未回答の hole しだい（`unknown`）、`ok` でも未確認の仮定に依存するとき、予算の上限で打ち切ったとき |
 
 - `run` は、照会のうち最も重いもの（1 > 4 > 0）を返します。
 - `ask` は、翻訳できたときは実行した照会の終了コードを返します。
@@ -315,7 +352,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 | `external_error` | 3 | 外部データの取得の失敗・時間切れ |
 | `store_error` | 3 | ストア（SQLite）の失敗 |
 | `io_error` | 3 | ファイルの書き込みなどの失敗 |
-| `internal_error` | 3 | エンジンの不具合 |
+| `internal_error` | 3 | エンジンの不具合。分類されていないエラーもここに入れ、入力の誤りとは扱いません |
 
 ### 契約を変えるとき
 
@@ -426,12 +463,13 @@ query plan(executed("req4")) @budget(max_steps: 3)
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、125 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 104 件です（`DAIGO=パス python3 tests/run_tests.py`）。
+- **エンドツーエンド:** `tests/run_tests.py`、158 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 137 件です（`DAIGO=パス python3 tests/run_tests.py`）。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
-  - MCP（initialize、通知、tools/list、tools/call、エラー）
-  - 契約（スキーマの一致、全 `--json` 出力のスキーマ検査、スナップショット、エラーコード、終了コード、版の検査）
+  - MCP（initialize、通知、tools/list、tools/call、エラー、input、verdict）
+  - 構造化された入力と判定（標準入力・ファイル、拒否する述語、型の検査、回答、仮定、Receipt の再生）
+  - 契約（スキーマの一致、全 `--json` 出力のスキーマ検査、スナップショット、エラーコード、入力の誤りが内部エラーにならないこと、終了コード、版の検査）
   - L3（台本どおりに答える偽の LLM `tests/fixtures/llm/fake_llm.py` で、差し戻し、打ち切り、範囲外、降格、回答の扱い、循環の検出、要約の照合、翻訳例の検査、Receipt の再生）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole

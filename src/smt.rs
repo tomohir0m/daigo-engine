@@ -194,6 +194,20 @@ impl Z3 {
     }
 }
 
+/// Ends the idle z3 processes; call before exiting (process::exit runs no destructors).
+pub fn shutdown_pool() {
+    let idle: Vec<Proc> = match IDLE.try_lock() {
+        Ok(mut v) => std::mem::take(&mut *v),
+        Err(_) => return,
+    };
+    for mut p in idle {
+        if p.stdin.write_all(b"(exit)\n").and_then(|_| p.stdin.flush()).is_err() {
+            let _ = p.child.kill();
+        }
+        let _ = p.child.wait();
+    }
+}
+
 impl Drop for Z3 {
     fn drop(&mut self) {
         if self.deadline.is_none() && self.reset() {

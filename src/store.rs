@@ -1,9 +1,10 @@
 //! L0 store (SQLite): append-only statements with recording time and retraction time.
 //! Valid time lives in the statements themselves (@valid); this store adds transaction time.
 
+use crate::contract::Code;
 use crate::ir::*;
 use crate::util::{hash_json, normalize_time, now_rfc3339};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -68,7 +69,7 @@ pub fn strip_times(it: &Item) -> Item {
 
 impl Store {
     pub fn open(path: &str) -> Result<Store> {
-        let conn = Connection::open(path).map_err(|e| anyhow!("{path} を開けません: {e}"))?;
+        let conn = Connection::open(path).map_err(|e| err_code!(Code::StoreError, "{path} を開けません: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS txs (tx INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, note TEXT NOT NULL);
@@ -103,7 +104,7 @@ impl Store {
         self.write(|c| {
             let n: i64 = c.query_row("SELECT count(*) FROM statements WHERE module = ?1 AND kind = 'header' AND retracted_at IS NULL", params![module], |r| r.get(0))?;
             if n == 0 {
-                bail!("モジュール {module} はストアにありません（先に load してください）");
+                bail_code!(Code::InvalidInput, "モジュール {module} はストアにありません（先に load してください）");
             }
             let (tx, at) = begin(c, at, &format!("assert {module}"))?;
             let it = strip_times(it);
@@ -119,8 +120,8 @@ impl Store {
         self.write(|c| {
             let kind: Option<String> = c.query_row("SELECT kind FROM statements WHERE id = ?1 AND retracted_at IS NULL", params![id], |r| r.get(0)).optional()?;
             match kind.as_deref() {
-                None => bail!("有効な記録 {id} はありません"),
-                Some("header") => bail!("モジュールの見出しは撤回できません"),
+                None => bail_code!(Code::InvalidInput, "有効な記録 {id} はありません"),
+                Some("header") => bail_code!(Code::InvalidInput, "モジュールの見出しは撤回できません"),
                 _ => {}
             }
             let (tx, at) = begin(c, at, &format!("retract {id}"))?;
@@ -196,7 +197,7 @@ fn begin(c: &Connection, at: Option<&str>, note: &str) -> Result<(i64, String)> 
     let last: Option<String> = c.query_row("SELECT max(at) FROM txs", [], |r| r.get(0)).optional()?.flatten();
     if let Some(l) = last {
         if at < l {
-            bail!("記録時刻 {at} は最後の記録 {l} より前です（記録は追記のみです）");
+            bail_code!(Code::InvalidInput, "記録時刻 {at} は最後の記録 {l} より前です（記録は追記のみです）");
         }
     }
     c.execute("INSERT INTO txs(at, note) VALUES (?1, ?2)", params![at, note])?;

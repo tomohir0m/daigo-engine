@@ -215,6 +215,24 @@ acts = [a["action"] for a in by_id[6]["result"]["structuredContent"]["actions"]]
 check("MCP: describe で行動を一覧できる", "ops.runbook.grant_role" in acts and len(acts) == 5, acts)
 check("MCP: 知らないメソッドと壊れた入力はエラー", by_id[7]["error"]["code"] == -32601 and by_id[None]["error"]["code"] == -32700, (by_id[7], by_id[None]))
 
+req_h = lambda rid, who, act="read": {"pred": "request", "args": [rid, who, act, "prod", "orders"]}
+out = mcp_session([
+    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": 'allow("h1")', "input": {"facts": [req_h("h1", "alice")]}, "verdict": True}}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": 'allow("h1")', "verdict": True}}},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "verify_plan", "arguments": {"steps": ['grant_role("bob", "admin")'], "verdict": True}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": 'allow("h9")', "input": {"facts": [{"pred": "allow", "args": ["h9"]}]}}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": 'allow("h3")', "input": {"facts": [req_h("h3", "bob", "write")], "answers": {"has_incident": True, "oncall_ok": True}}, "verdict": True}}},
+])
+by_id = {m.get("id"): m for m in out}
+sc = lambda i: by_id[i]["result"]["structuredContent"]
+check("MCP: input の事実で判定できる（verdict）", sc(1)["schema"] == "daigo.verdict/1" and sc(1)["result"]["verdict"] == "allow", sc(1))
+check("MCP: input はその呼び出しだけに効く", sc(2)["result"]["verdict"] == "deny", sc(2))
+check("MCP: verify_plan の verdict は deny", sc(3)["result"]["verdict"] == "deny" and sc(3)["result"]["violations"] == ["sec.core.c_admin_mfa"], sc(3))
+check("MCP: input に結論の述語は書けない（invalid_input）", by_id[4]["result"]["isError"] and sc(4)["error"]["code"] == "invalid_input", sc(4))
+check("MCP: input の answers も使える", sc(5)["result"]["verdict"] == "allow", sc(5))
+for i in (1, 3, 4):
+    validate(sc(i), ["mcp"])
+
 # ---------------------------------------------------------------- L3: translation and CEGIS (scripted LLM)
 # builds without the l3 feature have no `ask`
 HAS_L3 = subprocess.run([D, "ask", "--help"], capture_output=True).returncode == 0
@@ -458,6 +476,24 @@ with tempfile.TemporaryDirectory() as td:
     with open(out["receipt_path"], "w", encoding="utf-8") as f:
         json.dump(rc, f)
     check("契約: 新しい版の Receipt は unsupported_version / 2", code_of("replay", out["receipt_path"], "--state", td, expect=2) == "unsupported_version")
+
+# mistakes in input must not be reported as internal errors
+with tempfile.TemporaryDirectory() as td:
+    db = os.path.join(td, "s.db")
+    run("store", "load", db, K)
+    for name, args, code in [
+        ("存在しない日付", ["infer", 'deny("req1")', K, "--valid-at", "2026-02-30"], "invalid_input"),
+        ("ないファイル", ["audit", os.path.join(td, "none.daigo")], "invalid_input"),
+        ("--known-at だけ", ["audit", K, "--known-at", "2026-01-01T00:00:00Z"], "invalid_input"),
+        ("ない行動", ["verify-plan", K, *V, "--step", 'nosuch("x")'], "invalid_goal"),
+        ("行動の引数の数", ["verify-plan", K, *V, "--step", 'grant_role("bob")'], "invalid_goal"),
+        ("ゴールの引数の数", ["infer", 'deny("a", "b")', K, *V], "invalid_goal"),
+        ("ない鍵", ["infer", 'deny("req1")', K, *V, "--sign", os.path.join(td, "none.hex")], "invalid_input"),
+        ("ない記録の撤回", ["store", "retract", db, "99999"], "invalid_input"),
+    ]:
+        p = subprocess.run([D, *args, "--json"], capture_output=True, text=True)
+        got = json.loads(p.stdout)["error"]["code"] if p.stdout.strip().startswith("{") else None
+        check(f"契約: {name} は {code}（内部エラーにしない）", got == code and p.returncode == 2, (p.returncode, got, p.stderr[-150:]))
 
 exits = {
     "verify_plan NG → 1": (["verify-plan", K, *V, "--step", 'grant_role("bob", "admin")'], 1),

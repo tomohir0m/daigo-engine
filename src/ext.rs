@@ -132,7 +132,7 @@ impl Ext {
                 if g.error.is_none() {
                     let (c, m) = crate::contract::classify(&e);
                     // failures to read external data are runtime errors unless already more specific
-                    g.error = Some((if c == Code::InvalidInput { Code::ExternalError } else { c }, m));
+                    g.error = Some((if matches!(c, Code::InvalidInput | Code::InternalError) { Code::ExternalError } else { c }, m));
                 }
                 vec![]
             }

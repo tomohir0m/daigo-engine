@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use crate::contract::Code;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -29,17 +30,17 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
 pub fn parse_date(s: &str) -> Result<i32> {
     let p: Vec<&str> = s.split('-').collect();
     if p.len() != 3 || p[0].len() != 4 || p[1].len() != 2 || p[2].len() != 2 {
-        return Err(anyhow!("日付は YYYY-MM-DD で書いてください: {s}"));
+        return Err(err_code!(Code::InvalidInput, "日付は YYYY-MM-DD で書いてください: {s}"));
     }
-    let y: i64 = p[0].parse().map_err(|_| anyhow!("日付が読めません: {s}"))?;
-    let m: i64 = p[1].parse().map_err(|_| anyhow!("日付が読めません: {s}"))?;
-    let d: i64 = p[2].parse().map_err(|_| anyhow!("日付が読めません: {s}"))?;
+    let y: i64 = p[0].parse().map_err(|_| err_code!(Code::InvalidInput, "日付が読めません: {s}"))?;
+    let m: i64 = p[1].parse().map_err(|_| err_code!(Code::InvalidInput, "日付が読めません: {s}"))?;
+    let d: i64 = p[2].parse().map_err(|_| err_code!(Code::InvalidInput, "日付が読めません: {s}"))?;
     if !(1..=12).contains(&m) || d < 1 || d > 31 {
-        return Err(anyhow!("存在しない日付です: {s}"));
+        return Err(err_code!(Code::InvalidInput, "存在しない日付です: {s}"));
     }
     let days = days_from_civil(y, m, d);
     if civil_from_days(days) != (y, m, d) {
-        return Err(anyhow!("存在しない日付です: {s}"));
+        return Err(err_code!(Code::InvalidInput, "存在しない日付です: {s}"));
     }
     Ok(days as i32)
 }
@@ -63,7 +64,7 @@ pub fn normalize_time(s: &str) -> Result<String> {
         parse_date(s)?;
         return Ok(format!("{s}T00:00:00Z"));
     }
-    let t = chrono::DateTime::parse_from_rfc3339(s).map_err(|_| anyhow!("時刻は RFC 3339 で書いてください: {s}"))?;
+    let t = chrono::DateTime::parse_from_rfc3339(s).map_err(|_| err_code!(Code::InvalidInput, "時刻は RFC 3339 で書いてください: {s}"))?;
     Ok(t.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 

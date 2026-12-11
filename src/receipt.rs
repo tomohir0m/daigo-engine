@@ -5,7 +5,7 @@ use crate::ir::*;
 use crate::kb::{resolve, Kb};
 use crate::ops::Session;
 use crate::util::{hash_json, now_rfc3339, sha256_hex};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,16 +18,16 @@ pub const ENGINE_VERSION: &str = concat!("daigo-", env!("CARGO_PKG_VERSION"));
 pub fn execute(s: &Session, prog: &Program, op: QueryOp, target: Option<&Atom>, steps: &[Atom]) -> Result<serde_json::Value> {
     Ok(match op {
         QueryOp::Audit => serde_json::to_value(crate::audit::audit(s, prog)?)?,
-        QueryOp::Infer => serde_json::to_value(crate::ops::infer(s, target.ok_or_else(|| anyhow!("infer にはゴールが必要です"))?)?)?,
-        QueryOp::Abduce => serde_json::to_value(crate::abduce::abduce(s, target.ok_or_else(|| anyhow!("abduce にはゴールが必要です"))?)?)?,
+        QueryOp::Infer => serde_json::to_value(crate::ops::infer(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "infer にはゴールが必要です"))?)?)?,
+        QueryOp::Abduce => serde_json::to_value(crate::abduce::abduce(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "abduce にはゴールが必要です"))?)?)?,
         QueryOp::Diagnose => serde_json::to_value(crate::diagnose::diagnose(s, target)?)?,
         QueryOp::VerifyPlan => {
             if steps.is_empty() {
-                bail!("verify_plan には手順（行動の列）が必要です");
+                bail_code!(Code::InvalidGoal, "verify_plan には手順（行動の列）が必要です");
             }
             serde_json::to_value(crate::plan::verify_plan(s, steps, target)?)?
         }
-        QueryOp::Plan => serde_json::to_value(crate::plan::plan(s, target.ok_or_else(|| anyhow!("plan にはゴールが必要です"))?, s.budget.max_steps.unwrap_or(6) as usize)?)?,
+        QueryOp::Plan => serde_json::to_value(crate::plan::plan(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "plan にはゴールが必要です"))?, s.budget.max_steps.unwrap_or(6) as usize)?)?,
     })
 }
 
@@ -161,9 +161,9 @@ fn body_bytes(r: &Receipt) -> Vec<u8> {
 }
 
 pub fn load_key(path: &Path) -> Result<SigningKey> {
-    let hexs = std::fs::read_to_string(path).map_err(|e| anyhow!("鍵 {} を読めません: {e}", path.display()))?;
-    let bytes = hex::decode(hexs.trim()).map_err(|_| anyhow!("鍵の形式が違います"))?;
-    let arr: [u8; 32] = bytes.try_into().map_err(|_| anyhow!("鍵の長さが違います"))?;
+    let hexs = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "鍵 {} を読めません: {e}", path.display()))?;
+    let bytes = hex::decode(hexs.trim()).map_err(|_| err_code!(Code::InvalidInput, "鍵の形式が違います"))?;
+    let arr: [u8; 32] = bytes.try_into().map_err(|_| err_code!(Code::InvalidInput, "鍵の長さが違います"))?;
     Ok(SigningKey::from_bytes(&arr))
 }
 
@@ -182,7 +182,7 @@ pub fn keygen(path: &Path) -> Result<(String, PathBuf)> {
 /// A trusted public key: hex, or a file holding hex.
 pub fn parse_pubkey(s: &str) -> Result<VerifyingKey> {
     let text = if Path::new(s).is_file() { std::fs::read_to_string(s)? } else { s.to_string() };
-    let b: [u8; 32] = hex::decode(text.trim()).map_err(|_| anyhow!("公開鍵 {s} の形式が違います"))?.try_into().map_err(|_| anyhow!("公開鍵 {s} の長さが違います"))?;
+    let b: [u8; 32] = hex::decode(text.trim()).map_err(|_| err_code!(Code::InvalidInput, "公開鍵 {s} の形式が違います"))?.try_into().map_err(|_| err_code!(Code::InvalidInput, "公開鍵 {s} の長さが違います"))?;
     Ok(VerifyingKey::from_bytes(&b)?)
 }
 
@@ -203,7 +203,7 @@ impl StateDir {
     fn check_hash(hash: &str) -> Result<()> {
         let h = hash.strip_prefix("sha256:").unwrap_or("");
         if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("スナップショットのハッシュの形式が違います: {hash}");
+            bail_code!(Code::InvalidInput, "スナップショットのハッシュの形式が違います: {hash}");
         }
         Ok(())
     }
@@ -219,11 +219,11 @@ impl StateDir {
     pub fn load_snapshot(&self, hash: &str) -> Result<Program> {
         Self::check_hash(hash)?;
         let p = self.snapshot_path(hash);
-        let bytes = std::fs::read(&p).map_err(|e| anyhow!("スナップショット {} を読めません: {e}", p.display()))?;
-        let prog: Program = serde_json::from_slice(&bytes)?;
+        let bytes = std::fs::read(&p).map_err(|e| err_code!(Code::InvalidInput, "スナップショット {} を読めません: {e}", p.display()))?;
+        let prog: Program = serde_json::from_slice(&bytes).code(Code::InvalidInput)?;
         prog.check_version()?;
         if hash_json(&prog) != hash {
-            bail!("スナップショットのハッシュが一致しません（改ざんの可能性）");
+            bail_code!(Code::InvalidInput, "スナップショットのハッシュが一致しません（改ざんの可能性）");
         }
         Ok(prog)
     }

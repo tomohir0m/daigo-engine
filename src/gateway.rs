@@ -10,7 +10,7 @@ use crate::ir::*;
 use crate::kb::Kb;
 use crate::ops::check_value;
 use crate::syntax::{atom_text, value_text};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::{json, Value as J};
 use std::collections::BTreeSet;
@@ -42,7 +42,7 @@ impl Llm {
     /// One chat completion. With a schema the reply is constrained to it where the backend can do that.
     pub fn complete(&self, messages: &[(String, String)], schema: Option<&J>) -> Result<String> {
         let msgs: Vec<J> = messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect();
-        let (backend, rest) = self.spec.split_once(':').ok_or_else(|| anyhow!("--llm は ollama:モデル、openai:モデル、exec:コマンド のどれかで指定してください"))?;
+        let (backend, rest) = self.spec.split_once(':').ok_or_else(|| err_code!(Code::Usage, "--llm は ollama:モデル、openai:モデル、exec:コマンド のどれかで指定してください"))?;
         match backend {
             "ollama" => {
                 let url = self.url.clone().unwrap_or_else(|| std::env::var("OLLAMA_HOST").map(|h| if h.starts_with("http") { h } else { format!("http://{h}") }).unwrap_or_else(|_| "http://127.0.0.1:11434".into()));
@@ -51,7 +51,7 @@ impl Llm {
                     body["format"] = s.clone();
                 }
                 let r = self.post(&format!("{}/api/chat", url.trim_end_matches('/')), &body, None)?;
-                r.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| anyhow!("LLM の応答に message.content がありません"))
+                r.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "LLM の応答に message.content がありません"))
             }
             "openai" => {
                 let url = self.url.clone().unwrap_or_else(|| "https://api.openai.com/v1".into());
@@ -61,14 +61,14 @@ impl Llm {
                     body["response_format"] = json!({ "type": "json_schema", "json_schema": { "name": "daigo_translation", "schema": s } });
                 }
                 let r = self.post(&format!("{}/chat/completions", url.trim_end_matches('/')), &body, key.as_deref())?;
-                r.pointer("/choices/0/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| anyhow!("LLM の応答に choices[0].message.content がありません"))
+                r.pointer("/choices/0/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "LLM の応答に choices[0].message.content がありません"))
             }
             "exec" => {
                 let input = serde_json::to_vec(&json!({ "messages": msgs, "schema": schema }))?;
                 let out = self.exec.run("LLM", rest, &input, &[])?;
                 Ok(String::from_utf8_lossy(&out).into_owned())
             }
-            other => bail!("LLM の種類 {other} は使えません（ollama / openai / exec）"),
+            other => bail_code!(Code::Usage, "LLM の種類 {other} は使えません（ollama / openai / exec）"),
         }
     }
 
@@ -80,8 +80,8 @@ impl Llm {
         }
         match req.send_string(&body.to_string()) {
             Ok(r) => Ok(serde_json::from_str(&r.into_string()?)?),
-            Err(ureq::Error::Status(code, r)) => bail!("LLM が HTTP {code} を返しました: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
-            Err(e) => bail!("LLM（{url}）に接続できません: {e}"),
+            Err(ureq::Error::Status(code, r)) => bail_code!(Code::LlmError, "LLM が HTTP {code} を返しました: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
+            Err(e) => bail_code!(Code::LlmError, "LLM（{url}）に接続できません: {e}"),
         }
     }
 }
@@ -422,14 +422,14 @@ fn grounded(v: &Value, text: &str, nums: &BTreeSet<i64>) -> bool {
 fn to_value(j: &J, ty: Option<&TypeKind>) -> Result<Value> {
     let v = match (j, ty) {
         (J::Bool(b), _) => Value::Bool(*b),
-        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| anyhow!("{n} は整数ではありません"))?),
+        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| err_code!(Code::InvalidInput, "{n} は整数ではありません"))?),
         (J::String(s), Some(TypeKind::Date)) => {
             crate::util::parse_date(s)?;
             Value::Date(s.clone())
         }
-        (J::String(s), Some(TypeKind::Int { .. } | TypeKind::Money { .. })) => Value::Int(s.replace([',', '_'], "").parse().map_err(|_| anyhow!("\"{s}\" は整数ではありません"))?),
+        (J::String(s), Some(TypeKind::Int { .. } | TypeKind::Money { .. })) => Value::Int(s.replace([',', '_'], "").parse().map_err(|_| err_code!(Code::InvalidInput, "\"{s}\" は整数ではありません"))?),
         (J::String(s), _) => Value::Str(s.clone()),
-        (other, _) => bail!("{other} は値として使えません"),
+        (other, _) => bail_code!(Code::InvalidInput, "{other} は値として使えません"),
     };
     if let Some(t) = ty {
         check_value(t, &v)?;
@@ -733,15 +733,15 @@ fn feedback(errs: &[TErr]) -> String {
 /// Each one must pass the same checks as a real translation, so examples cannot drift from the knowledge base.
 pub fn load_examples(prog: &Program, kb: &Kb, path: &std::path::Path) -> Result<Vec<(String, J)>> {
     let v = vocab(prog, kb);
-    let text = std::fs::read_to_string(path).map_err(|e| anyhow!("{} を読めません: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", path.display()))?;
     let mut out = vec![];
     for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let j: J = serde_json::from_str(line).map_err(|e| anyhow!("{}:{}: {e}", path.display(), i + 1))?;
-        let input = j.get("input").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("{}:{}: input がありません", path.display(), i + 1))?.to_string();
-        let output = j.get("output").cloned().ok_or_else(|| anyhow!("{}:{}: output がありません", path.display(), i + 1))?;
+        let j: J = serde_json::from_str(line).map_err(|e| err_code!(Code::InvalidInput, "{}:{}: {e}", path.display(), i + 1))?;
+        let input = j.get("input").and_then(|x| x.as_str()).ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: input がありません", path.display(), i + 1))?.to_string();
+        let output = j.get("output").cloned().ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: output がありません", path.display(), i + 1))?;
         if output.get("kind").and_then(|k| k.as_str()) != Some("unanswerable") {
             if let Err(errs) = check(prog, &v, &output, &input, "example") {
-                bail!("{}:{}: 例が知識ベースと合いません: {}", path.display(), i + 1, errs.iter().map(|e| format!("{} {}", e.at, e.message)).collect::<Vec<_>>().join("; "));
+                bail_code!(Code::InvalidInput, "{}:{}: 例が知識ベースと合いません: {}", path.display(), i + 1, errs.iter().map(|e| format!("{} {}", e.at, e.message)).collect::<Vec<_>>().join("; "));
             }
         }
         out.push((input, output));

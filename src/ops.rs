@@ -1,5 +1,6 @@
 //! Query session shared by the operations, and `infer`.
 
+use crate::contract::Code;
 use crate::engine::*;
 use crate::ext::{Ext, FetchRecord};
 use crate::ir::*;
@@ -129,9 +130,9 @@ pub struct Goal {
 }
 
 pub fn goal(comp: &Compiled, a: &Atom) -> Result<Goal> {
-    let pred = *comp.pred_ids.get(&a.pred).ok_or_else(|| anyhow!("述語 {} はこの時点で有効なルールや事実にありません", a.pred))?;
+    let pred = *comp.pred_ids.get(&a.pred).ok_or_else(|| err_code!(Code::InvalidGoal, "述語 {} はこの時点で有効なルールや事実にありません", a.pred))?;
     if comp.preds[pred as usize].arity != a.args.len() {
-        bail!("{} の引数は {} 個です", a.pred, comp.preds[pred as usize].arity);
+        bail_code!(Code::InvalidGoal, "{} の引数は {} 個です", a.pred, comp.preds[pred as usize].arity);
     }
     let mut pattern = vec![];
     let mut vars: Vec<(String, usize)> = vec![];
@@ -149,7 +150,7 @@ pub fn goal(comp: &Compiled, a: &Atom) -> Result<Goal> {
                     }
                 }
             }
-            _ => bail!("ゴールの引数には値か変数だけを書いてください"),
+            _ => bail_code!(Code::InvalidGoal, "ゴールの引数には値か変数だけを書いてください"),
         }
     }
     Ok(Goal { pred, pattern, same, text: crate::syntax::atom_text(a) })

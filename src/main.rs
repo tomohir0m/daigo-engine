@@ -8,7 +8,7 @@ use daigo_engine::gateway;
 use daigo_engine::{bail_code, contract, diff, err_code, ext, input, ir, kb, ops, receipt, store, syntax, verdict};
 
 use contract::{Code, CodeExt};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ir::*;
 use std::collections::BTreeMap;
@@ -43,6 +43,9 @@ struct Common {
     /// 事実・仮定・回答の JSON（- なら標準入力）。形式は schemas/input.schema.json
     #[arg(long)]
     input_json: Option<PathBuf>,
+    /// input given in another way (an MCP call); wins over --input-json
+    #[arg(skip)]
+    input_doc: Option<std::sync::Arc<input::Input>>,
     #[arg(long)]
     timeout_ms: Option<u64>,
     #[arg(long)]
@@ -285,7 +288,7 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         } else if p.exists() {
             out.push(p.clone());
         } else {
-            bail!("{} がありません", p.display());
+            bail_code!(Code::InvalidInput, "{} がありません", p.display());
         }
     }
     out.sort();
@@ -304,11 +307,14 @@ fn load_program(paths: &[PathBuf]) -> Result<Program> {
 }
 
 /// The `--input-json` document, read once (stdin can be read only once).
-fn input_of(c: &Common) -> Result<Option<&'static input::Input>> {
-    static INPUT: std::sync::OnceLock<input::Input> = std::sync::OnceLock::new();
+fn input_of(c: &Common) -> Result<Option<std::sync::Arc<input::Input>>> {
+    static INPUT: std::sync::OnceLock<std::sync::Arc<input::Input>> = std::sync::OnceLock::new();
+    if let Some(i) = &c.input_doc {
+        return Ok(Some(i.clone()));
+    }
     let Some(p) = &c.input_json else { return Ok(None) };
     if let Some(i) = INPUT.get() {
-        return Ok(Some(i));
+        return Ok(Some(i.clone()));
     }
     let text = if p.as_os_str() == "-" {
         let mut s = String::new();
@@ -317,8 +323,8 @@ fn input_of(c: &Common) -> Result<Option<&'static input::Input>> {
     } else {
         std::fs::read_to_string(p).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", p.display()))?
     };
-    let parsed = input::parse(&text)?;
-    Ok(Some(INPUT.get_or_init(|| parsed)))
+    let parsed = std::sync::Arc::new(input::parse(&text)?);
+    Ok(Some(INPUT.get_or_init(|| parsed).clone()))
 }
 
 fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
@@ -326,7 +332,7 @@ fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
     match input_of(c)? {
         Some(i) => {
             let kb = resolve(&prog)?;
-            Ok((input::apply(&prog, &kb, i)?, known))
+            Ok((input::apply(&prog, &kb, &i)?, known))
         }
         None => Ok((prog, known)),
     }
@@ -341,10 +347,10 @@ fn base_program(c: &Common) -> Result<(Program, Option<String>)> {
         }
         None => {
             if c.known_at.is_some() {
-                bail!("--known-at は --db と一緒に使ってください");
+                bail_code!(Code::InvalidInput, "--known-at は --db と一緒に使ってください");
             }
             if c.paths.is_empty() {
-                bail!(".daigo ファイルかフォルダを指定してください");
+                bail_code!(Code::InvalidInput, ".daigo ファイルかフォルダを指定してください");
             }
             Ok((load_program(&c.paths)?, None))
         }
@@ -358,13 +364,13 @@ fn side_program(c: &Common, own: &[PathBuf], known: Option<&str>) -> Result<(Pro
     }
     if let Some(db) = &c.db {
         if !own.is_empty() {
-            bail!("--db と --old / --new は一緒に使えません");
+            bail_code!(Code::InvalidInput, "--db と --old / --new は一緒に使えません");
         }
         let (p, k) = store::Store::open(db)?.snapshot(known)?;
         return Ok((p, Some(k)));
     }
     if known.is_some() {
-        bail!("記録時刻は --db と一緒に使ってください");
+        bail_code!(Code::InvalidInput, "記録時刻は --db と一緒に使ってください");
     }
     let mut prog = if c.paths.is_empty() { Program::default() } else { load_program(&c.paths)? };
     if !own.is_empty() {
@@ -374,7 +380,7 @@ fn side_program(c: &Common, own: &[PathBuf], known: Option<&str>) -> Result<(Pro
         }
     }
     if prog.modules.is_empty() {
-        bail!(".daigo ファイルかフォルダを指定してください");
+        bail_code!(Code::InvalidInput, ".daigo ファイルかフォルダを指定してください");
     }
     prog.normalize();
     Ok((prog, None))
@@ -384,7 +390,7 @@ fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     if let Some(f) = &c.answers_file {
         let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
-        let obj = j.as_object().ok_or_else(|| anyhow!("回答ファイルは {{\"name\": 値}} の形にしてください"))?;
+        let obj = j.as_object().ok_or_else(|| err_code!(Code::InvalidAnswer, "回答ファイルは {{\"name\": 値}} の形にしてください"))?;
         for (k, v) in obj {
             let raw = match v {
                 serde_json::Value::String(s) => s.clone(),
@@ -395,11 +401,11 @@ fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
         }
     }
     let from_input = match input_of(c)? {
-        Some(i) => input::answer_args(i),
+        Some(i) => input::answer_args(&i),
         None => vec![],
     };
     for a in from_input.iter().chain(&c.answers) {
-        let (k, v) = a.split_once('=').ok_or_else(|| anyhow!("回答は name=value で書いてください: {a}"))?;
+        let (k, v) = a.split_once('=').ok_or_else(|| err_code!(Code::InvalidAnswer, "回答は name=value で書いてください: {a}"))?;
         let (n, val) = ops::parse_answer(kb, k.trim(), v.trim())?;
         out.insert(n, val);
     }
@@ -451,17 +457,17 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
 #[allow(clippy::too_many_arguments)]
 fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, translate_only: bool, explain: bool, save: Option<&std::path::Path>, examples: Option<&std::path::Path>) -> Result<i32> {
     if text.is_empty() {
-        bail!("文章が空です");
+        bail_code!(Code::InvalidInput, "文章が空です");
     }
     let (prog, known) = program_for(c)?;
     let kb = resolve(&prog)?;
     let examples = match examples {
-        Some(p) => gateway::load_examples(&prog, &kb, p)?,
+        Some(p) => gateway::load_examples(&prog, &kb, p).code(Code::InvalidInput)?,
         None => vec![],
     };
     let mut tr = gateway::translate(&prog, &kb, llm, text, max_retries, &examples)?;
     if let (Some(m), Some(p)) = (&tr.module, save) {
-        std::fs::write(p, syntax::module_text(m)).map_err(|e| anyhow!("{} に書けません: {e}", p.display()))?;
+        std::fs::write(p, syntax::module_text(m)).map_err(|e| err_code!(Code::IoError, "{} に書けません: {e}", p.display()))?;
     }
     let mut kernel_text = String::new();
     let mut rcpt = None;
@@ -579,7 +585,7 @@ fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &A
 /// `--verdict`: only allow / deny / needs_confirmation.
 fn verdict_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom]) -> Result<i32> {
     let (result, rcpt) = run_query(c, op, goal, steps, &AsOf::default(), &Budget::default(), None)?;
-    let v = verdict::verdict(op, &result).ok_or_else(|| anyhow!("{} には判定がありません", op.name()))?;
+    let v = verdict::verdict(op, &result).ok_or_else(|| err_code!(Code::InternalError, "{} には判定がありません", op.name()))?;
     let exit = v.verdict.exit();
     if c.json {
         let mut j = contract::envelope("verdict", None, serde_json::to_value(&v)?);
@@ -667,7 +673,7 @@ fn real_main() -> Result<i32> {
             } else {
                 text
             };
-            let spec = llm.or_else(|| std::env::var("DAIGO_LLM").ok()).ok_or_else(|| anyhow!("--llm か環境変数 DAIGO_LLM で LLM を指定してください（例: ollama:qwen2.5:3b）"))?;
+            let spec = llm.or_else(|| std::env::var("DAIGO_LLM").ok()).ok_or_else(|| err_code!(Code::Usage, "--llm か環境変数 DAIGO_LLM で LLM を指定してください（例: ollama:qwen2.5:3b）"))?;
             let llm = gateway::Llm {
                 spec,
                 url: llm_url,
@@ -712,7 +718,7 @@ fn real_main() -> Result<i32> {
             let (prog, known) = program_for(&c)?;
             let kb = resolve(&prog)?;
             if kb.queries.is_empty() {
-                bail!("query 文がありません");
+                bail_code!(Code::InvalidInput, "query 文がありません");
             }
             let (mut exit, mut results) = (contract::EXIT_OK, vec![]);
             for (i, (_, q)) in kb.queries.clone().into_iter().enumerate() {
@@ -872,7 +878,9 @@ fn main() {
         }
         std::process::exit(contract::EXIT_RUNTIME);
     }));
-    match real_main() {
+    let r = real_main();
+    daigo_engine::smt::shutdown_pool();
+    match r {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             let (code, msg) = contract::classify(&e);

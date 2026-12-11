@@ -4,7 +4,9 @@
 
 use crate::ir::*;
 use crate::{report_text, run_query, syntax, Common};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
+use crate::contract::{Code, CodeExt};
+use daigo_engine::err_code;
 use serde_json::{json, Value as J};
 use std::io::{BufRead, Write};
 
@@ -18,9 +20,39 @@ fn answers_schema() -> J {
     })
 }
 
+fn input_schema() -> J {
+    let atom = json!({
+        "type": "object",
+        "properties": {
+            "pred": { "type": "string", "description": "基本の述語（ルールで導かれる述語や外部データの述語は不可）" },
+            "args": { "type": "array", "items": { "type": ["string", "integer", "boolean"] } },
+            "location": { "type": "string", "description": "出どころ（証明木に記録）" },
+            "reason": { "type": "string", "description": "仮定の理由（assumptions のみ）" }
+        },
+        "required": ["pred", "args"],
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "description": "この呼び出しだけに使う事実・仮定・回答（CLI の --input-json と同じ形、schemas/input.schema.json）",
+        "properties": {
+            "facts": { "type": "array", "items": atom.clone() },
+            "assumptions": { "type": "array", "items": atom, "description": "未確認の仮定。これに依存する結論は要確認になる" },
+            "answers": answers_schema(),
+            "source": { "type": "string" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn verdict_schema() -> J {
+    json!({ "type": "boolean", "description": "true なら allow / deny / needs_confirmation だけを返す（structuredContent は daigo.verdict/1）" })
+}
+
 fn common_props() -> serde_json::Map<String, J> {
     let mut m = serde_json::Map::new();
     m.insert("answers".into(), answers_schema());
+    m.insert("input".into(), input_schema());
     m.insert("valid_at".into(), json!({ "type": "string", "description": "有効時点 YYYY-MM-DD（省略時はサーバーの既定）" }));
     m
 }
@@ -37,7 +69,7 @@ fn tools() -> J {
     let goal = json!({ "type": "string", "description": "ゴールの述語 例 allow(\"req4\")、allow(R)" });
     json!([
         tool("describe", "知識ベースの語彙を返す: 述語、行動（action）と引数、hole（質問）、制約。最初に呼ぶ", &[], &[]),
-        tool("infer", "ゴールが成り立つかを証明木つきで返す（成り立つ／成り立たない／回答しだい）", &[("goal", goal.clone())], &["goal"]),
+        tool("infer", "ゴールが成り立つかを証明木つきで返す（成り立つ／成り立たない／回答しだい）", &[("goal", goal.clone()), ("verdict", verdict_schema())], &["goal"]),
         tool("abduce", "ゴールを決めるのに足りない情報（hole）を、聞く順番と分岐つきで返す", &[("goal", goal.clone())], &["goal"]),
         tool("diagnose", "制約違反の原因（最小矛盾集合）と最小の修正案、ゴールが成り立たない理由を返す", &[("goal", goal.clone())], &[]),
         tool("audit", "知識ベース全体の監査（型、矛盾、sealed の上書き、未確認の仮定など）", &[], &[]),
@@ -47,6 +79,7 @@ fn tools() -> J {
             &[
                 ("steps", json!({ "type": "array", "items": { "type": "string" }, "description": "行動の列 例 [\"deploy(\\\"svc1\\\", \\\"prod\\\")\"]" })),
                 ("goal", json!({ "type": "string", "description": "最後に成り立つべきゴール（省略可）" })),
+                ("verdict", verdict_schema()),
             ],
             &["steps"],
         ),
@@ -93,8 +126,12 @@ fn arg_str(args: &J, k: &str) -> Option<String> {
 }
 
 fn call_tool(base: &Common, name: &str, args: &J) -> Result<(String, J)> {
+    let mut c = base.clone();
+    if let Some(i) = args.get("input") {
+        c.input_doc = Some(std::sync::Arc::new(daigo_engine::input::parse(&i.to_string())?));
+    }
     if name == "describe" {
-        let d = describe(base)?;
+        let d = describe(&c)?;
         return Ok((serde_json::to_string_pretty(&d)?, d));
     }
     let op = match name {
@@ -104,9 +141,8 @@ fn call_tool(base: &Common, name: &str, args: &J) -> Result<(String, J)> {
         "audit" => QueryOp::Audit,
         "verify_plan" => QueryOp::VerifyPlan,
         "plan" => QueryOp::Plan,
-        other => return Err(anyhow!("知らないツール {other}")),
+        other => return Err(err_code!(Code::InvalidInput, "知らないツール {other}")),
     };
-    let mut c = base.clone();
     c.json = false;
     if let Some(v) = arg_str(args, "valid_at") {
         c.valid_at = Some(v);
@@ -122,13 +158,22 @@ fn call_tool(base: &Common, name: &str, args: &J) -> Result<(String, J)> {
     }
     let goal = arg_str(args, "goal");
     let steps: Vec<Atom> = match args.get("steps").and_then(|s| s.as_array()) {
-        Some(a) => a.iter().map(|x| x.as_str().ok_or_else(|| anyhow!("steps は文字列の配列にしてください")).and_then(syntax::parse_atom_text)).collect::<Result<_>>()?,
+        Some(a) => a.iter().map(|x| x.as_str().ok_or_else(|| err_code!(Code::InvalidGoal, "steps は文字列の配列にしてください")).and_then(syntax::parse_atom_text)).collect::<Result<_>>().code(Code::InvalidGoal)?,
         None => vec![],
     };
     let budget = Budget { max_steps: args.get("max_steps").and_then(|v| v.as_u64()).map(|v| v.clamp(1, 20)), ..Default::default() };
     let (result, rcpt) = run_query(&c, op, goal.as_deref(), &steps, &AsOf::default(), &budget, None)?;
-    let mut text = report_text(op, &result);
-    let mut structured = crate::contract::envelope(op.name(), Some(op.name()), result);
+    let verdict = match args.get("verdict").and_then(|v| v.as_bool()).unwrap_or(false) {
+        true => Some(daigo_engine::verdict::verdict(op, &result).ok_or_else(|| err_code!(Code::InvalidInput, "verdict は infer と verify_plan だけで使えます"))?),
+        false => None,
+    };
+    let (mut text, mut structured) = match verdict {
+        Some(v) => {
+            let v = serde_json::to_value(&v)?;
+            (crate::report::verdict(&v), crate::contract::envelope("verdict", None, v))
+        }
+        None => (report_text(op, &result), crate::contract::envelope(op.name(), Some(op.name()), result)),
+    };
     if let Some((r, _)) = rcpt {
         text.push_str(&format!("証跡: {}\n", r.receipt_id));
         structured["receipt_id"] = json!(r.receipt_id);

@@ -6,12 +6,13 @@
 //! 3. Each pattern is evaluated concretely (in parallel); its outcome is two-valued.
 //! 4. A decision tree over holes minimises the worst-case question cost.
 
+use crate::contract::Code;
 use crate::engine::*;
 use crate::ext::resolve_hole;
 use crate::ir::*;
 use crate::ops::*;
 use crate::smt::{int_lit, parse_int, Z3};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -108,7 +109,7 @@ fn g_smt(comp: &Compiled, g: &GTerm) -> Result<(String, Sort, bool)> {
             let (a, sa, _) = g_smt(comp, l)?;
             let (b, sb, _) = g_smt(comp, r)?;
             if sa != Sort::Int || sb != Sort::Int {
-                bail!("真偽値の hole は計算に使えません");
+                bail_code!(Code::InvalidKb, "真偽値の hole は計算に使えません");
             }
             (format!("({} {a} {b})", op.symbol()), Sort::Int, false)
         }
@@ -122,7 +123,7 @@ fn cmp_smt(comp: &Compiled, c: &GCmp) -> Result<String> {
         return Ok(if c.op == CmpOp::Ne { "true".into() } else { "false".into() });
     }
     if (strl || strr) && !matches!(c.op, CmpOp::Eq | CmpOp::Ne) {
-        bail!("文字列の大小比較に hole は使えません: {}", comp.gcmp_text(c));
+        bail_code!(Code::InvalidKb, "文字列の大小比較に hole は使えません: {}", comp.gcmp_text(c));
     }
     if sl == Sort::Bool && !matches!(c.op, CmpOp::Eq | CmpOp::Ne) {
         return Ok("false".into());

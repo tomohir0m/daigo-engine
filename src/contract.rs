@@ -133,7 +133,8 @@ pub fn classify(e: &anyhow::Error) -> (Code, String) {
     } else if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some()) {
         Code::IoError
     } else {
-        Code::InvalidInput
+        // anything not classified where it arose is a defect, not the caller's mistake
+        Code::InternalError
     };
     (code, format!("{e:#}"))
 }
