@@ -414,8 +414,9 @@ finally:
 # ---------------------------------------------------------------- public contract
 with tempfile.TemporaryDirectory() as td:
     run("schema", "--out", td)
-    gen = {f: open(os.path.join(td, f), encoding="utf-8").read() for f in sorted(os.listdir(td))}
-    pub = {os.path.basename(f): open(f, encoding="utf-8").read() for f in sorted(glob.glob("schemas/*.schema.json"))}
+    # compared as JSON so line endings of the checkout do not matter
+    gen = {f: json.load(open(os.path.join(td, f), encoding="utf-8")) for f in sorted(os.listdir(td))}
+    pub = {os.path.basename(f): json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob("schemas/*.schema.json"))}
     check("契約: schemas/ は実装から生成したものと一致（変えたら版を上げて再生成）", gen == pub, sorted(set(gen) ^ set(pub)) or [k for k in gen if gen[k] != pub.get(k)])
 
 
