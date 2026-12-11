@@ -1,0 +1,11 @@
+# resolver で外部から回答を取る hole と、列挙型の hole
+module res
+
+type region = enum("jp", "us", "eu")
+hole ?approved : bool @ask("承認済みですか？") @resolver("file:tests/fixtures/resolver/answers.json")
+hole ?region : region @ask("どのリージョンですか？") @cost(2)
+hole ?unused : bool @ask("使われない質問")
+
+fact data("d1")
+rule r_ok: ok(D) when data(D), ?approved == true, ?region != "us"
+rule r_side: side(D) when data(D), ?unused == true

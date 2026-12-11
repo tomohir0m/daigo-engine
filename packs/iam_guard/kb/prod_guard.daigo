@@ -1,0 +1,56 @@
+# 本番環境への操作ガード
+module ops.prod_guard @version("2.1.0")
+import sec.core as sec @version("^1.0")
+export request, allow, deny, hard_block, allow_emergency, legal_hold_release
+
+type env = enum("dev", "staging", "prod")
+type action = enum("read", "write")
+type row_count = int(0, 1000000)
+
+pred request(id: id, actor: id, action: action, env: env, table: str)
+pred legal_hold_release(u: id)
+external batch_running(table: str) @via("file:packs/iam_guard/fixtures/k8s.json") @ttl("10s")
+
+hole ?has_incident : bool @ask("有効な緊急障害インシデント番号はありますか？") @cost(1)
+hole ?oncall_ok : bool @ask("オンコール責任者の承認は得ていますか？") @cost(2)
+hole ?change_rows : row_count @ask("変更する行数はいくつですか？") @cost(1)
+
+# 上位権限の絶対禁止：バッチ実行中のテーブルへの本番書き込み
+sealed rule r_batch_block [authority: corporate_policy, priority: 30] @src("policy.md", "L31"):
+  hard_block(R) when request(R, _, "write", "prod", T), batch_running(T)
+
+# 凍結アカウントの操作は法令で禁止（解除は法令レベルの判断だけが有効）
+sealed rule r_frozen [authority: statutory, priority: 40] @src("ISMS.md", "A.9.2.6"):
+  deny(R) when request(R, U, _, _, _), sec.frozen_account(U)
+    unless legal_hold_release(U)
+
+# 原則：本番への書き込みは禁止
+rule r_prod_deny [authority: corporate_policy, priority: 10] @src("policy.md", "L12"):
+  deny(R) when request(R, _, "write", "prod", _)
+    unless allow_emergency(R)
+
+# 例外：障害対応でオンコール承認がある
+rule r_emergency [authority: team_rule, priority: 20] @src("runbook.md", "L25"):
+  allow_emergency(R) when request(R, _, "write", "prod", _), ?has_incident == true, ?oncall_ok == true
+    unless hard_block(R)
+
+# 例外：オペレーターの小さな変更（2026-04-01 施行）
+rule r_small_change [authority: team_rule, priority: 15] @src("runbook.md", "L40") @valid("2026-04-01", _):
+  allow_emergency(R) when request(R, U, "write", "prod", _), sec.role(U, "operator"), ?change_rows <= 100
+    unless hard_block(R)
+
+# 権限のある利用者の依頼は、禁止されていなければ許可
+rule r_allow [authority: corporate_policy, priority: 5] @src("policy.md", "L5"):
+  allow(R) when request(R, U, _, _, _), sec.user(U), sec.role(U, _)
+    unless deny(R)
+    unless hard_block(R)
+
+constraint c_no_conflict [hard, authority: statutory] @src("policy.md", "L2"):
+  forbid allow(R), deny(R)
+
+constraint c_block_wins [hard, authority: corporate_policy] @src("policy.md", "L33"):
+  forbid allow(R), hard_block(R)
+
+# 本番書き込みの許可は少ないほうがよい
+constraint c_few_prod_writes [soft, weight: 2] @src("policy.md", "L50"):
+  forbid allow(R), request(R, _, "write", "prod", _)

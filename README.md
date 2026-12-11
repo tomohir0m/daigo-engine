@@ -1,0 +1,202 @@
+# DaigoEngine
+
+LLM（自然言語の翻訳）と現実のデータのあいだに置く、決定論的な推論カーネルです。
+仕様書 v1.0（Draft）のうち、**カーネルの縦切り**を実装しています。
+
+- **IR とテキスト構文:** JSON の IR（Daigo IR）とテキスト構文（`.daigo`、`when ... unless ...`）。互いに変換できます。
+- **4 つの操作:** `infer`（演繹と証明木）、`abduce`（不足情報の逆算）、`diagnose`（MUS、MCS、成り立たない理由）、`audit`（監査）。
+- **知識の扱い:** 来歴、有効時間と記録時間（二軸時間）、権限の階梯と `sealed`、モジュールと名前空間、外部データの遅延取得。
+- **証跡:** Decision Receipt（署名つき）と、オフラインでの完全再生。
+
+## 構成
+
+| 層 | 実装 |
+| --- | --- |
+| L0 ストア | SQLite（`daigo store`）。追記のみで、記録時刻と撤回時刻を持つ |
+| L1 IR | `src/ir.rs`（JSON）、`src/syntax.rs`（テキスト構文）、`src/kb.rs`（モジュール解決） |
+| L2 カーネル | `src/engine.rs`（Datalog）、`src/asp.rs`（clingo）、`src/smt.rs`（z3）、`src/abduce.rs`、`src/diagnose.rs`、`src/audit.rs` |
+| 証跡 | `src/receipt.rs`（Receipt、ed25519 署名、再生） |
+| CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
+
+カーネルは LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
+
+## 環境
+
+daigo ディストリビューション（WSL）の中に、次のものを入れて使っています。ホストの Windows には何も入れていません。
+
+- Rust（rustup、`/root/.cargo`）
+- clingo 5.6.2（apt の `gringo`）
+- z3 4.8.12（apt）
+
+ビルドの成果物は WSL 側の `/root/daigo-target` に置きます。
+
+```sh
+sh scripts/build.sh     # ビルド
+sh scripts/test.sh      # 単体テストとエンドツーエンドテスト
+alias daigo=/root/daigo-target/release/daigo
+```
+
+clingo と z3 は PATH から探します。別の場所にあるときは、`DAIGO_CLINGO` と `DAIGO_Z3` で指定してください。
+
+## 使い方
+
+```sh
+K=packs/iam_guard/kb
+daigo audit $K --valid-at 2026-05-01
+daigo infer 'deny("req1")' $K --valid-at 2026-05-01
+daigo abduce 'allow("req4")' $K --valid-at 2026-05-01
+daigo abduce 'allow("req4")' $K --valid-at 2026-05-01 -a change_rows=500 -a has_incident=true
+daigo diagnose $K packs/iam_guard/scenarios/conflict --valid-at 2026-05-01
+daigo diagnose --goal 'allow("req5")' $K --valid-at 2026-05-01
+daigo run $K packs/iam_guard/queries.daigo        # ファイルの中の query 文を実行
+```
+
+- `--json` を付けると、機械向けの JSON を出します。
+- `--receipt` を付けると、Receipt を発行します（`--sign 鍵` で署名つき）。
+- ゴールの述語名は、一意ならモジュール名を省略できます。
+
+### 二軸時間ストア
+
+```sh
+daigo store load kb.db $K --at 2026-01-10T09:00:00Z
+daigo store assert kb.db --module data.ctx 'fact ops.legal_hold_release("dave")' --at 2026-03-01T09:00:00Z
+daigo store retract kb.db 49 --at 2026-04-01T00:00:00Z
+daigo store log kb.db
+daigo infer 'deny("req3")' --db kb.db --known-at 2026-02-15T00:00:00Z --valid-at 2026-05-01
+```
+
+- `--valid-at` は現実世界の日付です。各文の `@valid(from, to)` と照らします。
+- `--known-at` は、エンジンがその時点で知っていたことです。ストアの記録時刻と撤回時刻で決まります。
+- 記録は追記だけです。最後の記録より前の時刻では書けません。
+- `load` は、ファイルと同じ内容になるように、変わった文だけを追加・撤回します。
+
+### Receipt と再生
+
+```sh
+daigo keygen key.hex
+daigo abduce 'allow("req4")' $K --valid-at 2026-05-01 --sign key.hex
+daigo replay .daigo/receipts/rcpt_....json
+```
+
+- Receipt には次のものが入ります。再生は外部に一切アクセスせず、結果と証明木のハッシュを比べます。
+  - スナップショットのハッシュ（本体は `.daigo/snapshots/`）
+  - 問い合わせ、hole への回答、resolver で取った値
+  - 外部取得の記録
+  - 結果のハッシュと証明木のハッシュ
+- 署名は ed25519 です。Receipt を書き換えると、署名が無効になります。
+
+## テキスト構文
+
+文は行の先頭から書き、字下げした行は前の文の続きです。`#` からその行の終わりまではコメントです。
+
+```text
+module ops.prod_guard @version("2.1.0")
+import sec.core as sec @version("^1.0")
+export allow, deny
+authority statutory > corporate_policy > team_rule > llm_assumed   # 省略時はこの順
+
+type env = enum("dev", "staging", "prod")
+type row_count = int(0, 1000000)
+pred request(id: id, actor: id, action: str, env: env, table: str)
+external batch_running(table: str) @via("file:fixtures/k8s.json") @ttl("10s")
+
+fact request("req1", "bob", "write", "prod", "users_tbl") @src("ctx:request", "#1") @valid("2026-01-01", _)
+hole ?oncall_ok : bool @ask("オンコール責任者の承認は得ていますか？") @cost(2) @resolver("file:answers.json")
+assume request("req4", "bob", "write", "prod", "orders") @by("llm") @confirmed(false) @reason("…")
+
+sealed rule r_frozen [authority: statutory, priority: 40] @src("ISMS.md", "A.9.2.6"):
+  deny(R) when request(R, U, _, _, _), sec.frozen_account(U)
+    unless legal_hold_release(U)
+
+constraint c_no_conflict [hard, authority: statutory]: forbid allow(R), deny(R)
+constraint c_mfa [hard]: require mfa_enabled(U) for admin(U)
+constraint c_few [soft, weight: 2]: forbid allow(R), request(R, _, "write", "prod", _)
+
+bridge principal(U) = sec.user(U)
+query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500, max_nodes: 4096)
+```
+
+書き方の約束:
+
+- **値:** 大文字か `_` で始まる名前は変数です。`?name` は hole です。小文字の名前は文字列として扱います。
+- **日付と計算:** 日付は `date("2026-04-01")` と書きます。計算は `+ - *` で、日付どうしの差は日数になります。
+- **比較と束縛:** 比較は `== != < <= > >=` です。`X == A + B` は、X が未束縛なら値を入れます。
+- **unless:** `unless A, B` は「A かつ B なら発火しない」です。`unless` を 2 つ書くと、それぞれが例外になります。
+
+`daigo parse`（テキスト → IR）、`daigo unparse`（IR → テキスト）、`daigo fmt`（整形）で、2 つの形を行き来できます。
+
+## 意味論（実装で決めたこと）
+
+- **未回答の hole（三値）:** 未回答の hole を含む比較は「不明」です。
+  - 結論は「成り立つ」「成り立たない」「回答しだい」に分かれ、勝手に補完しません。
+  - 「回答しだい」は、z3 で回答を数え上げて、実際に起きるものだけを残します。
+- **sealed:** sealed ルールの `unless` は、そのルール以上の権限の根拠（事実と、上位ルールだけの導出）でしか成り立ちません。
+  - 下位権限のルールが例外を導いても、数えません。
+  - audit はこれをエラーとして報告します。
+- **未確認の仮定:** 未確認の仮定に依存する結論には `requires_confirmation` が付きます。
+  - 依存するかどうかは、仮定を除いた導出でも成り立つかで判定します。
+- **層化できないプログラム:** `unless` が循環するプログラムは clingo で安定モデルを求めます。
+  - すべてのモデルで成り立つ結論は「成り立つ」、一部だけなら「一部の安定モデル」です。
+- **abduce:** hole を含む比較の真偽の組み合わせを z3 で列挙し、それぞれを評価します。
+  - 結論が同じになる答えはまとめます（例: `?limit >= 7` と `?limit < 7`）。
+  - そのうえで、最悪の場合の質問コストが最小になる質問の木を作ります。
+  - 結論を左右しない hole は聞きません。
+- **diagnose:**
+  - **MUS:** 削除フィルタで求めます（カーネルで再評価）。
+  - **MCS:** clingo の最適化で求めます。
+    - 費用は、未確認の仮定 1、確認済みの仮定 3、事実 5、ルール 10+10×権限、です。
+    - sealed ルールとブリッジは外しません。
+    - 優先制約は、下位の目的として最小化します。
+- **budget:** `timeout_ms` か `max_nodes` に達すると、`status: "partial"` と理由を返します。
+
+## 検証パック: クラウド IAM・運用ガード
+
+`packs/iam_guard/` には 3 つのモジュールがあります。
+
+- `sec.core`: アカウントと権限
+- `ops.prod_guard`: 本番環境への操作ガード
+- `data.ctx`: 人事 DB、IdP、依頼の文脈（データ）
+
+このほかに、シナリオが 2 つあります。
+
+- `conflict`: 多要素認証のない管理者
+- `override`: 部署ルールで凍結を解除しようとする
+
+| 機能 | 確かめる例 |
+| --- | --- |
+| 例外の上書き | `r_prod_deny` に、下位権限の `r_emergency` と `r_small_change` が例外を作る |
+| sealed | `r_frozen` の解除を `team_rule` からは導けない |
+| hole と質問の順 | `allow("req4")` は change_rows → has_incident → oncall_ok の順に聞く（最悪コスト 4） |
+| 時間軸 | `r_small_change` は 2026-04-01 施行。carol の役割は 2026-03-31 まで |
+| 外部データ | `batch_running` を JSON から遅延取得し、Receipt に凍結する |
+| MUS / MCS | erin と frank の管理者 MFA 違反。最小修正は、仮定と事実を 1 つずつ外す |
+
+## テスト
+
+- **単体テスト:** `cargo test`、8 件。
+  - 構文の往復、バージョン、日付
+  - 否定、三値、sealed、有効期間
+- **エンドツーエンド:** `tests/run_tests.py`、42 件。
+  - パックの全シナリオ
+  - 安定モデル、再帰、日付計算、複数リテラルの unless、exec による外部取得、resolver
+  - Receipt の再生と改ざん検出、二軸時間ストア、決定性、IR の往復、整形の冪等性
+  - 1000 段の推移閉包（50 万件、約 0.5 秒）、予算の打ち切り
+
+## 仕様書との対応（未実装のもの）
+
+この縦切りでは、次のものはまだありません。
+
+- **操作:** `action` プリミティブ、`plan` と `verify_plan`
+- **トランザクションと並行性:** `begin_tx` / `commit` / `rollback`、複数エージェントの並行制御
+- **インターフェース:** MCP、LSP、gRPC、HTTP の各サーバー
+- **開発ツール:** `daigo test`（期待値テスト）、`daigo diff`（Impact Diff）
+- **データ連携:** 増分 Datalog（Differential Dataflow）、イベントストリーム、クエリをまたぐ TTL キャッシュ
+- **LLM 連携:** 自然言語から IR への翻訳と CEGIS（L3）
+- **運用:** マルチテナント、RBAC、PostgreSQL と RocksDB のストア
+- **その他:**
+  - MUS を z3 で抽出すること（今はカーネルでの削除フィルタ）
+  - 文字列の大小比較に hole を使うこと
+
+並列化は、abduce の分岐の評価（rayon）だけです。
+
+旧エンジン（第五世代の経路案内）は `.old/` にあります（git の管理外）。

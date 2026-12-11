@@ -1,0 +1,29 @@
+# 人事 DB・IdP・依頼の文脈（データ）
+module data.ctx @version("1.0.0")
+import sec.core as sec @version("^1.0")
+import ops.prod_guard as ops @version("^2.0")
+
+pred principal(u: id)
+
+# IdP のプリンシパルを社内ユーザーとして扱う
+bridge principal(U) = sec.user(U)
+
+fact principal("alice") @src("idp", "users/alice")
+fact principal("bob") @src("idp", "users/bob")
+fact principal("carol") @src("idp", "users/carol")
+fact principal("dave") @src("idp", "users/dave")
+
+fact sec.role("alice", "admin") @src("hr_db", "roles#12")
+fact sec.mfa_enabled("alice") @src("idp", "mfa/alice")
+fact sec.role("bob", "operator") @src("hr_db", "roles#31")
+fact sec.role("carol", "operator") @src("hr_db", "roles#40") @valid(_, "2026-03-31")
+fact sec.role("dave", "viewer") @src("hr_db", "roles#52")
+fact sec.frozen_account("dave") @src("legal", "hold/2026-007")
+
+fact ops.request("req1", "bob", "write", "prod", "users_tbl") @src("ctx:request", "#1")
+fact ops.request("req2", "alice", "read", "prod", "orders") @src("ctx:request", "#2")
+fact ops.request("req3", "dave", "read", "staging", "orders") @src("ctx:request", "#3")
+fact ops.request("req5", "carol", "write", "prod", "orders") @src("ctx:request", "#5")
+
+# 依頼文から LLM が補った依頼（未確認）
+assume ops.request("req4", "bob", "write", "prod", "orders") @by("llm") @confirmed(false) @reason("依頼文の「注文テーブル」から推定")

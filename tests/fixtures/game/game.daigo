@@ -1,0 +1,9 @@
+# unless が循環する（層化できない）プログラム：ASP（安定モデル）で解く
+module game
+
+fact move("a", "b")
+fact move("b", "a")
+fact move("b", "c")
+fact move("c", "d")
+
+rule r_win: win(X) when move(X, Y) unless win(Y)

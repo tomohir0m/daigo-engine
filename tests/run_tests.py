@@ -1,0 +1,211 @@
+"""End-to-end tests for the daigo CLI. Run from the repository root: python3 tests/run_tests.py"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+D = os.environ.get("DAIGO", "/root/daigo-target/release/daigo")
+K = "packs/iam_guard/kb"
+S = "packs/iam_guard/scenarios"
+V = ["--valid-at", "2026-05-01"]
+results = []
+
+
+def run(*args, ok_codes=(0,)):
+    p = subprocess.run([D, *args], capture_output=True, text=True)
+    if p.returncode not in ok_codes:
+        raise AssertionError(f"exit {p.returncode}: {' '.join(args)}\n{p.stderr}")
+    return p
+
+
+def j(*args):
+    return json.loads(run(*args, "--json").stdout)["result"]
+
+
+def check(name, cond, detail=""):
+    results.append((name, bool(cond)))
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f"  -- {detail}"))
+
+
+def proof_ids(node, out):
+    if node.get("id"):
+        out.add(node["id"])
+    for c in node.get("children", []):
+        proof_ids(c, out)
+    return out
+
+
+def proof_by(node, by, out):
+    if node.get("by") == by:
+        out.append(node)
+    for c in node.get("children", []):
+        proof_by(c, by, out)
+    return out
+
+
+# ---------------------------------------------------------------- IAM pack
+r = j("audit", K, *V)
+codes = [f["code"] for f in r["findings"]]
+check("audit: エラーなし", r["ok"] and r["errors"] == 0, r["findings"])
+check("audit: 下位権限の例外を 2 件報告", codes.count("lower_authority_exception") == 2, codes)
+check("audit: 未確認の仮定を報告", "unconfirmed" in codes, codes)
+check("audit: 近似による偽の矛盾を出さない", "possible_contradiction" not in codes, codes)
+
+r = j("infer", 'deny("req1")', K, *V)
+check("infer deny(req1): 成り立つ", r["holds"] == "true", r["holds"])
+check("infer deny(req1): 根拠は r_prod_deny と依頼の事実", {"ops.prod_guard.r_prod_deny", 'fact:ops.prod_guard.request("req1", "bob", "write", "prod", "users_tbl")'} <= proof_ids(r["rows"][0]["proof"], set()))
+
+r = j("infer", "allow(R)", K, *V)
+truth = {x["instance"]: x["truth"] for x in r["rows"]}
+check("infer allow(R): req2 は成り立つ、req4 は回答しだい", truth == {'ops.prod_guard.allow("req2")': "true", 'ops.prod_guard.allow("req4")': "unknown"}, truth)
+check("infer allow(R): 絶対制約の違反なし", not [v for v in r["violations"] if v["hard"]], r["violations"])
+
+r = j("infer", "hard_block(R)", K, *V)
+ext = proof_by(r["rows"][0]["proof"], "external", [])
+check("infer hard_block: 外部取得（file）が根拠に入る", len(r["rows"]) == 1 and ext and ext[0]["via"].startswith("file:"), r["rows"])
+
+r = j("abduce", 'allow("req4")', K, *V)
+qs = [q["hole"] for q in r["questions"]]
+check("abduce req4: 質問の順は change_rows → has_incident → oncall_ok", qs == ["?change_rows", "?has_incident", "?oncall_ok"], qs)
+check("abduce req4: 最悪の質問コスト 4", r["worst_case_cost"] == 4, r["worst_case_cost"])
+first = r["tree"]["branches"][0]["next"]["outcome"]
+check("abduce req4: 成り立つ枝は未確認の仮定に依存", first["goal_holds"] and first["requires_confirmation"], first)
+
+r = j("abduce", 'allow("req4")', K, "--valid-at", "2026-03-01")
+qs = [q["hole"] for q in r["questions"]]
+check("abduce req4（施行前）: change_rows は聞かない", qs == ["?has_incident", "?oncall_ok"], qs)
+
+r = j("abduce", 'allow("req1")', K, *V)
+check("abduce req1: 質問なしで不成立と決まる", r["determined"] and not r["outcome"]["goal_holds"] and len(r["unneeded"]) == 3, r)
+
+r = j("abduce", 'allow("req4")', K, *V, "-a", "change_rows=500", "-a", "has_incident=true")
+check("abduce req4（一部回答済み）: 残りは oncall_ok だけ", [q["hole"] for q in r["questions"]] == ["?oncall_ok"], r["questions"])
+
+r = j("abduce", 'allow("req4")', K, *V, "-a", "change_rows=50")
+check("abduce req4（50 行）: 成り立つと決まる", r["determined"] and r["outcome"]["goal_holds"], r)
+
+r = j("diagnose", K, f"{S}/conflict", *V)
+mus = {c["violation"]: sorted(i["id"] for i in c["mus"]) for c in r["conflicts"]}
+check("diagnose: 違反は erin と frank", not r["consistent"] and len(r["conflicts"]) == 2, mus)
+check("diagnose: erin の最小矛盾集合は事実とルール", mus.get('sec.core.c_admin_mfa(U="erin")') == ['fact:sec.core.role("erin", "admin")', "sec.core.r_admin"], mus)
+fix = r["corrections"][0]
+check("diagnose: 最小の修正は仮定と事実を 1 つずつ外す（コスト 6）", fix["cost"] == 6 and len(fix["remove"]) == 2, fix)
+check("diagnose: 優先制約の違反を報告", any("c_auditor_separation" in x for x in r["soft_violations"]), r["soft_violations"])
+
+r = j("audit", K, f"{S}/override", *V)
+check("audit override: sealed の上書きをエラーにする", [f["code"] for f in r["findings"] if f["severity"] == "error"] == ["sealed_override"], r["findings"])
+r = j("infer", 'deny("req3")', K, f"{S}/override", *V)
+check("infer override: 下位権限の解除は効かない", r["holds"] == "true", r["holds"])
+
+r = j("diagnose", "--goal", 'allow("req5")', K, *V)
+why = r["goal"]["why_not"]
+check("diagnose why-not: carol の役割は有効期間外と説明", r["goal"]["holds"] == "false" and any("有効期間外" in w["reason"] for w in why), why)
+
+# ---------------------------------------------------------------- engine features
+r = j("infer", "win(X)", "tests/fixtures/game")
+truth = {x["instance"]: x["truth"] for x in r["rows"]}
+check("ASP: win(c) はすべての安定モデルで成り立つ", r["backend"] == "asp" and truth.get('game.win("c")') == "true", truth)
+check("ASP: win(a), win(b) は一部のモデルだけ、win(d) はなし", truth.get('game.win("a")') == "some_models" and truth.get('game.win("b")') == "some_models" and 'game.win("d")' not in truth, truth)
+
+G = "tests/fixtures/graph"
+r = j("infer", 'reach("n1", Y, C)', G)
+got = sorted(x["instance"] for x in r["rows"])
+check("再帰: n1 から n2(3), n3(7) に届き、封鎖された n4 には届かない", got == ['graph.reach("n1", "n2", 3)', 'graph.reach("n1", "n3", 7)'], got)
+r = j("infer", "isolated(X)", G)
+check("複数リテラルの unless: 孤立は n5 だけ", [x["instance"] for x in r["rows"]] == ['graph.isolated("n5")'], r["rows"])
+r = j("infer", "overdue(T)", G)
+r2 = j("infer", "soon(T)", G)
+check("日付: 期限切れは t1、7 日以内は t2", [x["instance"] for x in r["rows"]] == ['graph.overdue("t1")'] and [x["instance"] for x in r2["rows"]] == ['graph.soon("t2")'], (r["rows"], r2["rows"]))
+r = j("abduce", 'cheap("n1", "n3")', G)
+q = r["questions"]
+check("abduce 整数: ?limit を 1 回聞けば決まる", [x["hole"] for x in q] == ["?limit"] and r["worst_case_cost"] == 1 and len(q[0]["classes"]) == 2, q)
+
+r = j("abduce", 'ok("d1")', "tests/fixtures/resolver")
+check("resolver: ?approved はファイルから取得", r["resolved"] == {"?approved": "true"}, r["resolved"])
+tree = r.get("tree") or {}
+ans = {b["answer"]: b["next"]["outcome"]["goal_holds"] for b in tree.get("branches", [])}
+check("列挙型: ?region が us なら不成立", [x["hole"] for x in r["questions"]] == ["?region"] and list(ans.values()).count(False) == 1, ans)
+
+r = j("infer", "over(T)", "tests/fixtures/ext")
+ext = proof_by(r["rows"][0]["proof"], "external", []) if r["rows"] else []
+check("exec 外部取得: 超過は t2 だけ", [x["instance"] for x in r["rows"]] == ['q.over("t2")'] and ext and ext[0]["via"].startswith("exec:"), r["rows"])
+
+# ---------------------------------------------------------------- receipts, store, determinism
+tmp = tempfile.mkdtemp()
+try:
+    st = os.path.join(tmp, "state")
+    key = os.path.join(tmp, "key.hex")
+    run("keygen", key)
+    out = json.loads(run("abduce", 'allow("req4")', K, *V, "--sign", key, "--state", st, "--json").stdout)
+    rp = out["receipt_path"]
+    rep = json.loads(run("replay", rp, "--state", st, "--json").stdout)
+    check("Receipt: 署名つきで再生が一致", rep["ok"] and rep["signature"] == "valid" and rep["result_match"] and rep["proof_match"], rep)
+    rc = json.load(open(rp))
+    rc["result"]["decision"] = "holds"
+    bad = os.path.join(tmp, "bad.json")
+    json.dump(rc, open(bad, "w"))
+    rep = json.loads(run("replay", bad, "--state", st, "--json", ok_codes=(1,)).stdout)
+    check("Receipt: 書き換えると署名が無効", not rep["ok"] and rep["signature"] == "invalid", rep)
+
+    db = os.path.join(tmp, "kb.db")
+    run("store", "load", db, K, "--at", "2026-01-10T09:00:00Z")
+    run("store", "load", db, f"{S}/override", "--at", "2026-02-01T09:00:00Z")
+    run("store", "assert", db, "--module", "data.ctx", 'fact ops.legal_hold_release("dave") @src("legal", "release/2026-011")', "--at", "2026-03-01T09:00:00Z")
+    before = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-02-15T00:00:00Z", *V)["holds"]
+    after = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-03-02T00:00:00Z", *V)["holds"]
+    check("二軸時間: 解除の記録前は禁止、記録後は禁止でない", before == "true" and after == "false", (before, after))
+    rows = json.loads(run("store", "log", db, "--json").stdout)
+    rid = [x["id"] for x in rows if "legal_hold_release" in x["text"] and x["kind"] == "fact"][0]
+    run("store", "retract", db, str(rid), "--at", "2026-04-01T00:00:00Z")
+    again = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-04-02T00:00:00Z", *V)["holds"]
+    past = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-03-15T00:00:00Z", *V)["holds"]
+    check("二軸時間: 撤回後は禁止に戻り、過去の時点は変わらない", again == "true" and past == "false", (again, past))
+    p = subprocess.run([D, "store", "assert", db, "--module", "data.ctx", 'fact ops.legal_hold_release("x")', "--at", "2026-01-01T00:00:00Z"], capture_output=True, text=True)
+    check("二軸時間: 過去の時刻での記録は拒否", p.returncode != 0, p.stderr)
+
+    a1 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
+    a2 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
+    check("決定性: 同じ問い合わせは同じ出力", a1 == a2)
+
+    ir = os.path.join(tmp, "ir.json")
+    open(ir, "w").write(run("parse", K).stdout)
+    back = os.path.join(tmp, "back")
+    os.mkdir(back)
+    prog = json.load(open(ir))
+    for i, m in enumerate(prog["modules"]):
+        mj = os.path.join(tmp, f"m{i}.json")
+        json.dump(m, open(mj, "w"))
+        open(os.path.join(back, f"m{i}.daigo"), "w").write(run("unparse", mj).stdout)
+    check("IR: テキスト → JSON → テキスト → JSON が一致", json.loads(run("parse", back).stdout) == prog)
+    f1 = run("fmt", K).stdout
+    fm = os.path.join(tmp, "fmt")
+    os.mkdir(fm)
+    for i, chunk in enumerate(f1.split("\n\nmodule ")):
+        open(os.path.join(fm, f"{i}.daigo"), "w").write(chunk if i == 0 else "module " + chunk)
+    check("fmt: 整形は冪等", run("fmt", fm).stdout == f1)
+
+    # scale and budget
+    n = int(os.environ.get("DAIGO_CHAIN", "1000"))
+    big = os.path.join(tmp, "big")
+    os.mkdir(big)
+    with open(os.path.join(big, "chain.daigo"), "w") as f:
+        f.write("module chain\n")
+        for i in range(n):
+            f.write(f'fact e({i}, {i + 1})\n')
+        f.write("rule r1: path(X, Y) when e(X, Y)\nrule r2: path(X, Z) when path(X, Y), e(Y, Z)\n")
+    t0 = time.time()
+    r = j("infer", f"path(0, {n})", big)
+    dt = time.time() - t0
+    check(f"規模: {n} 段の推移閉包（{n * (n + 1) // 2} 件）を {dt:.1f} 秒で導出", r["holds"] == "true", r["holds"])
+    r = j("infer", f"path(0, {n})", big, "--max-nodes", "10")
+    check("予算: 上限に達すると partial で返す", r["status"] == "partial" and r.get("partial_reason"), r.get("status"))
+finally:
+    shutil.rmtree(tmp)
+
+failed = [n for n, ok in results if not ok]
+print(f"\n{len(results) - len(failed)}/{len(results)} 件成功")
+sys.exit(1 if failed else 0)

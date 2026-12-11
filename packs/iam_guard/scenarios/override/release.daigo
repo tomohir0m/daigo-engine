@@ -1,0 +1,7 @@
+# sealed 違反シナリオ：部署ルールで法令上の凍結を解除しようとする
+module scenario.override @version("1.0.0")
+import sec.core as sec
+import ops.prod_guard as ops
+
+rule r_team_release [authority: team_rule, priority: 99] @src("team_wiki.md", "L3"):
+  ops.legal_hold_release(U) when sec.role(U, "viewer")

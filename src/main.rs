@@ -1,0 +1,415 @@
+mod abduce;
+mod asp;
+mod audit;
+mod diagnose;
+mod engine;
+mod ext;
+mod ir;
+mod kb;
+mod ops;
+mod receipt;
+mod report;
+mod smt;
+mod store;
+mod syntax;
+mod util;
+
+use anyhow::{anyhow, bail, Result};
+use clap::{Args, Parser, Subcommand};
+use ir::*;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "daigo", version, about = "DaigoEngine: 決定論的な推論カーネル")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Args, Clone)]
+struct Common {
+    /// .daigo ファイルまたはフォルダ
+    paths: Vec<PathBuf>,
+    /// 知識をストア（SQLite）から読む
+    #[arg(long)]
+    db: Option<String>,
+    /// ストアの記録時刻（この時点でエンジンが知っていたこと）
+    #[arg(long)]
+    known_at: Option<String>,
+    /// 有効時点（現実世界の日付、既定は今日）
+    #[arg(long)]
+    valid_at: Option<String>,
+    /// hole への回答 name=value（くり返し可）
+    #[arg(long = "answer", short = 'a')]
+    answers: Vec<String>,
+    /// 回答の JSON ファイル {"name": value}
+    #[arg(long)]
+    answers_file: Option<PathBuf>,
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+    #[arg(long)]
+    max_nodes: Option<u64>,
+    /// 結果を JSON で出す
+    #[arg(long)]
+    json: bool,
+    /// Decision Receipt を発行する
+    #[arg(long)]
+    receipt: bool,
+    /// Receipt に署名する鍵（daigo keygen で作る）
+    #[arg(long)]
+    sign: Option<PathBuf>,
+    /// スナップショットと Receipt の置き場所
+    #[arg(long, default_value = ".daigo")]
+    state: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// テキスト構文を IR（JSON）に変換する
+    Parse { paths: Vec<PathBuf> },
+    /// 正規のテキスト構文に整形する
+    Fmt { paths: Vec<PathBuf> },
+    /// IR（JSON）をテキスト構文に戻す
+    Unparse { path: PathBuf },
+    /// 知識ベース全体の監査
+    Audit(Common),
+    /// 演繹（ゴールと証明木）
+    Infer {
+        goal: String,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// 不足情報の逆算（最小質問リスト）
+    Abduce {
+        goal: String,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// 矛盾の原因（MUS）と修正案（MCS）、ゴールが成り立たない理由
+    Diagnose {
+        #[arg(long)]
+        goal: Option<String>,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// ファイル中の query 文を実行する
+    Run(Common),
+    /// Receipt を再生して検証する
+    Replay {
+        receipt: PathBuf,
+        #[arg(long, default_value = ".daigo")]
+        state: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 署名鍵を作る
+    Keygen { out: PathBuf },
+    /// 二軸時間ストア
+    Store {
+        #[command(subcommand)]
+        cmd: StoreCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum StoreCmd {
+    /// モジュールを読み込む（変わった文だけを追加・撤回する）
+    Load {
+        db: String,
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        at: Option<String>,
+    },
+    /// 文を 1 つ追加する
+    Assert {
+        db: String,
+        #[arg(long)]
+        module: String,
+        statement: String,
+        #[arg(long)]
+        at: Option<String>,
+    },
+    /// 記録を撤回する
+    Retract {
+        db: String,
+        id: i64,
+        #[arg(long)]
+        at: Option<String>,
+    },
+    /// 記録の一覧
+    Log {
+        db: String,
+        #[arg(long)]
+        module: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = vec![];
+    for p in paths {
+        if p.is_dir() {
+            let mut stack = vec![p.clone()];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d)? {
+                    let e = e?.path();
+                    if e.is_dir() {
+                        stack.push(e);
+                    } else if e.extension().map_or(false, |x| x == "daigo") {
+                        out.push(e);
+                    }
+                }
+            }
+        } else if p.exists() {
+            out.push(p.clone());
+        } else {
+            bail!("{} がありません", p.display());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn load_program(paths: &[PathBuf]) -> Result<Program> {
+    let mut prog = Program::default();
+    for f in collect_files(paths)? {
+        let text = std::fs::read_to_string(&f).map_err(|e| anyhow!("{} を読めません: {e}", f.display()))?;
+        let m = syntax::parse_module(&text).map_err(|e| anyhow!("{}: {e}", f.display()))?;
+        prog.modules.push(m);
+    }
+    prog.normalize();
+    Ok(prog)
+}
+
+fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
+    match &c.db {
+        Some(db) => {
+            let st = store::Store::open(db)?;
+            let (p, k) = st.snapshot(c.known_at.as_deref())?;
+            Ok((p, Some(k)))
+        }
+        None => {
+            if c.known_at.is_some() {
+                bail!("--known-at は --db と一緒に使ってください");
+            }
+            if c.paths.is_empty() {
+                bail!(".daigo ファイルかフォルダを指定してください");
+            }
+            Ok((load_program(&c.paths)?, None))
+        }
+    }
+}
+
+fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
+    let mut out = BTreeMap::new();
+    if let Some(f) = &c.answers_file {
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+        let obj = j.as_object().ok_or_else(|| anyhow!("回答ファイルは {{\"name\": 値}} の形にしてください"))?;
+        for (k, v) in obj {
+            let raw = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let (n, val) = ops::parse_answer(kb, k, &raw)?;
+            out.insert(n, val);
+        }
+    }
+    for a in &c.answers {
+        let (k, v) = a.split_once('=').ok_or_else(|| anyhow!("回答は name=value で書いてください: {a}"))?;
+        let (n, val) = ops::parse_answer(kb, k.trim(), v.trim())?;
+        out.insert(n, val);
+    }
+    Ok(out)
+}
+
+fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<()> {
+    let (prog, known) = match prog_known {
+        Some(p) => p,
+        None => program_for(c)?,
+    };
+    let kb = kb::resolve(&prog)?;
+    let answers = answers_for(&kb, c)?;
+    let valid = c.valid_at.clone().or_else(|| as_of.valid.clone());
+    let mut b = budget.clone();
+    if c.timeout_ms.is_some() {
+        b.timeout_ms = c.timeout_ms;
+    }
+    if c.max_nodes.is_some() {
+        b.max_nodes = c.max_nodes;
+    }
+    let s = ops::Session::new(&kb, answers, valid.as_deref(), None, b.clone())?;
+    let target = match goal {
+        Some(g) => Some(kb.qualify_goal(&syntax::parse_atom_text(g)?)?),
+        None => None,
+    };
+    let result = receipt::execute(&s, &prog, op, target.as_ref())?;
+    let mut rcpt = None;
+    if c.receipt || c.sign.is_some() {
+        let key = match &c.sign {
+            Some(p) => Some(receipt::load_key(p)?),
+            None => None,
+        };
+        let q = receipt::QueryRecord { op, target: target.clone(), valid_at: s.valid_at(), known_at: known.clone(), budget: b };
+        let state = receipt::StateDir { root: c.state.clone() };
+        let r = receipt::make_receipt(&state, &prog, &s, q, &result, key.as_ref())?;
+        let path = state.save_receipt(&r)?;
+        rcpt = Some((r, path));
+    }
+    if c.json {
+        let mut j = serde_json::json!({ "op": op.name(), "result": result });
+        if let Some((r, p)) = &rcpt {
+            j["receipt"] = serde_json::to_value(r)?;
+            j["receipt_path"] = serde_json::json!(p.display().to_string());
+        }
+        println!("{}", serde_json::to_string_pretty(&j)?);
+    } else {
+        let text = match op {
+            QueryOp::Infer => report::infer(&result),
+            QueryOp::Abduce => report::abduce(&result),
+            QueryOp::Diagnose => report::diagnose(&result),
+            QueryOp::Audit => report::audit(&result),
+        };
+        print!("{text}");
+        if let Some((r, p)) = &rcpt {
+            println!("証跡: {}（{}{}）", p.display(), r.receipt_id, if r.signature.is_some() { "、署名あり" } else { "" });
+        }
+    }
+    Ok(())
+}
+
+fn real_main() -> Result<i32> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Parse { paths } => {
+            let prog = load_program(&paths)?;
+            println!("{}", serde_json::to_string_pretty(&prog)?);
+        }
+        Cmd::Fmt { paths } => {
+            let prog = load_program(&paths)?;
+            for (i, m) in prog.modules.iter().enumerate() {
+                if i > 0 {
+                    println!();
+                }
+                print!("{}", syntax::module_text(m));
+            }
+        }
+        Cmd::Unparse { path } => {
+            let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            let prog: Program = if j.get("modules").is_some() { serde_json::from_value(j)? } else { Program { modules: vec![serde_json::from_value(j)?] } };
+            for m in &prog.modules {
+                print!("{}", syntax::module_text(m));
+            }
+        }
+        Cmd::Audit(c) => run_op(&c, QueryOp::Audit, None, &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Infer { goal, c } => run_op(&c, QueryOp::Infer, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Abduce { goal, c } => run_op(&c, QueryOp::Abduce, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Diagnose { goal, c } => run_op(&c, QueryOp::Diagnose, goal.as_deref(), &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Run(c) => {
+            let (prog, known) = program_for(&c)?;
+            let kb = kb::resolve(&prog)?;
+            if kb.queries.is_empty() {
+                bail!("query 文がありません");
+            }
+            for (i, (_, q)) in kb.queries.clone().into_iter().enumerate() {
+                let goal = q.target.as_ref().map(syntax::atom_text);
+                if !c.json {
+                    if i > 0 {
+                        println!();
+                    }
+                    println!("== query {}({}) ==", q.op.name(), goal.clone().unwrap_or_default());
+                }
+                let pk = match &q.as_of.known {
+                    Some(k) if c.db.is_some() => {
+                        let st = store::Store::open(c.db.as_ref().unwrap())?;
+                        let (p, kk) = st.snapshot(Some(k))?;
+                        (p, Some(kk))
+                    }
+                    _ => (prog.clone(), known.clone()),
+                };
+                run_op(&c, q.op, goal.as_deref(), &q.as_of, &q.budget, Some(pk))?;
+            }
+        }
+        Cmd::Replay { receipt: path, state, json } => {
+            let st = receipt::StateDir { root: state };
+            let (out, _) = receipt::replay(&st, &path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                println!(
+                    "再生 {}: 結果 {}、証明木 {}、署名 {} → {}",
+                    out.receipt_id,
+                    if out.result_match { "一致" } else { "不一致" },
+                    if out.proof_match { "一致" } else { "不一致" },
+                    match out.signature.as_str() {
+                        "valid" => "有効",
+                        "invalid" => "無効",
+                        _ => "なし",
+                    },
+                    if out.ok { "OK" } else { "NG" }
+                );
+            }
+            return Ok(if out.ok { 0 } else { 1 });
+        }
+        Cmd::Keygen { out } => {
+            let pk = receipt::keygen(&out)?;
+            println!("秘密鍵を {} に書きました。公開鍵: {pk}", out.display());
+        }
+        Cmd::Store { cmd } => match cmd {
+            StoreCmd::Load { db, paths, at } => {
+                let prog = load_program(&paths)?;
+                let mut st = store::Store::open(&db)?;
+                // check the store as it will be after loading
+                let (mut cur, _) = st.snapshot(None)?;
+                for m in &prog.modules {
+                    cur.modules.retain(|x| x.name != m.name);
+                    cur.modules.push(m.clone());
+                }
+                cur.normalize();
+                kb::resolve(&cur).map_err(|e| anyhow!("読み込む前の検査で止めました: {e}"))?;
+                for m in &prog.modules {
+                    let r = st.load(m, at.as_deref())?;
+                    println!("{}: 追加 {}、撤回 {}、変更なし {}（記録 {}）", m.name, r.added, r.retracted, r.kept, r.at);
+                }
+            }
+            StoreCmd::Assert { db, module, statement, at } => {
+                let it = syntax::parse_item(&statement)?;
+                let mut st = store::Store::open(&db)?;
+                let r = st.assert_item(&module, &it, at.as_deref())?;
+                // the result must still resolve
+                let (p, _) = st.snapshot(None)?;
+                kb::resolve(&p)?;
+                println!("追加しました（記録 {}）", r.at);
+            }
+            StoreCmd::Retract { db, id, at } => {
+                let mut st = store::Store::open(&db)?;
+                let r = st.retract(id, at.as_deref())?;
+                println!("撤回しました（記録 {}）", r.at);
+            }
+            StoreCmd::Log { db, module, json } => {
+                let st = store::Store::open(&db)?;
+                let rows = st.log(module.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                } else {
+                    for r in rows {
+                        println!("{:>4} tx{:<3} {} {}{}  {}", r.id, r.tx, r.recorded_at, r.retracted_at.map(|x| format!("撤回 {x} ")).unwrap_or_default(), r.module, r.text);
+                    }
+                }
+            }
+        },
+    }
+    Ok(0)
+}
+
+fn main() {
+    match real_main() {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("エラー: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+

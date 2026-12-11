@@ -1,0 +1,8 @@
+# exec: で外部コマンドから遅延取得する仮想述語
+module q
+
+external quota(team: str, limit: int) @via("exec:python3 tests/fixtures/ext/quota.py")
+
+fact usage("t1", 50)
+fact usage("t2", 120)
+rule r_over: over(T) when usage(T, U), quota(T, L), U > L

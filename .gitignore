@@ -16,3 +16,8 @@ data/timetable/
 
 __pycache__/
 *.pyc
+
+# ビルド成果物・実行時の状態（スナップショット、Receipt、ストア）
+target/
+.daigo/
+*.db

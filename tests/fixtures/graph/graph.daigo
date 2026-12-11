@@ -1,0 +1,27 @@
+# 再帰・計算・日付・複数リテラルの unless
+module graph
+export reach, cheap, isolated, overdue, soon
+
+type level = int(0, 10)
+hole ?limit : level @ask("費用の上限はいくつですか？") @cost(1)
+
+fact edge("n1", "n2", 3)
+fact edge("n2", "n3", 4)
+fact edge("n3", "n4", 5)
+fact edge("n4", "n1", 1)
+fact blocked("n3", "n4")
+fact node("n1")
+fact node("n5")
+
+rule r_base: reach(X, Y, C) when edge(X, Y, C) unless blocked(X, Y)
+rule r_step: reach(X, Z, C) when reach(X, Y, C1), edge(Y, Z, C2), C == C1 + C2, C <= 20
+  unless blocked(Y, Z)
+rule r_cheap: cheap(X, Y) when reach(X, Y, C), C <= ?limit
+rule r_isolated: isolated(X) when node(X) unless edge(X, _, _), edge(_, X, _)
+
+fact today(date("2026-06-01"))
+fact task("t1", date("2026-05-20"))
+fact task("t2", date("2026-06-05"))
+fact task("t3", date("2026-07-01"))
+rule r_overdue: overdue(T) when task(T, D), today(N), D < N
+rule r_soon: soon(T) when task(T, D), today(N), D >= N, D - N <= 7

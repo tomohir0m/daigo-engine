@@ -1,0 +1,9 @@
+# daigo run packs/iam_guard/kb packs/iam_guard/queries.daigo
+module queries
+import ops.prod_guard as ops
+
+query audit()
+query infer(ops.deny("req1"))
+query abduce(ops.allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 5000)
+query abduce(ops.allow("req4")) @as_of(valid: "2026-03-01")
+query diagnose(ops.allow("req1"))

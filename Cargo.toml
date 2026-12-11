@@ -1,0 +1,25 @@
+[package]
+name = "daigo"
+version = "0.1.0"
+edition = "2021"
+description = "DaigoEngine: deterministic reasoning kernel"
+
+[[bin]]
+name = "daigo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rayon = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+opt-level = 3

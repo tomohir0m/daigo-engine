@@ -1,0 +1,21 @@
+# 全社共通のアカウント・権限モジュール
+module sec.core @version("1.2.0")
+export user, role, admin, mfa_enabled, frozen_account
+
+type role_name = enum("admin", "operator", "viewer", "auditor")
+
+pred user(u: id)
+pred role(u: id, r: role_name)
+pred mfa_enabled(u: id)
+pred frozen_account(u: id)
+
+rule r_admin [authority: corporate_policy] @src("iam_policy.md", "L8"):
+  admin(U) when role(U, "admin")
+
+# 管理者は必ず多要素認証（法令・認証基準）
+constraint c_admin_mfa [hard, authority: statutory] @src("ISMS.md", "A.9.4.2"):
+  require mfa_enabled(U) for admin(U)
+
+# 監査担当は管理者を兼ねないのが望ましい
+constraint c_auditor_separation [soft, weight: 3, authority: corporate_policy] @src("iam_policy.md", "L20"):
+  forbid role(U, "auditor"), admin(U)

@@ -1,0 +1,7 @@
+# 矛盾シナリオ：多要素認証のない管理者
+module scenario.conflict @version("1.0.0")
+import sec.core as sec
+
+fact sec.role("erin", "admin") @src("hr_db", "roles#77")
+fact sec.role("erin", "auditor") @src("hr_db", "roles#78")
+assume sec.role("frank", "admin") @by("llm") @confirmed(false) @reason("チャットの「frank も管理者」から推定")
