@@ -1,0 +1,18 @@
+# 旧エンジン
+.old/
+
+# トークン
+.secrets/
+*~
+*.un~
+
+# WSL ディストリビューションのディスク
+.wsl/
+
+# ライセンス付きデータ・生データ
+data/raw/
+data/timetable/
+*.qlf
+
+__pycache__/
+*.pyc
