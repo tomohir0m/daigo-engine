@@ -123,6 +123,7 @@ check("日付: 期限切れは t1、7 日以内は t2", [x["instance"] for x in 
 r = j("abduce", 'cheap("n1", "n3")', G)
 q = r["questions"]
 check("abduce 整数: ?limit を 1 回聞けば決まる", [x["hole"] for x in q] == ["?limit"] and r["worst_case_cost"] == 1 and len(q[0]["classes"]) == 2, q)
+check("abduce: ゴールに効く条件だけを z3 に渡す", r["smt_checks"] <= 3, r["smt_checks"])
 
 r = j("abduce", 'ok("d1")', "tests/fixtures/resolver")
 check("resolver: ?approved はファイルから取得", r["resolved"] == {"?approved": "true"}, r["resolved"])
@@ -130,9 +131,26 @@ tree = r.get("tree") or {}
 ans = {b["answer"]: b["next"]["outcome"]["goal_holds"] for b in tree.get("branches", [])}
 check("列挙型: ?region が us なら不成立", [x["hole"] for x in r["questions"]] == ["?region"] and list(ans.values()).count(False) == 1, ans)
 
-r = j("infer", "over(T)", "tests/fixtures/ext")
+p = run("infer", "over(T)", "tests/fixtures/ext", ok_codes=(2,))
+check("exec: --allow-exec なしでは実行しない", "--allow-exec" in p.stderr, p.stderr)
+r = j("infer", "over(T)", "tests/fixtures/ext", "--allow-exec")
 ext = proof_by(r["rows"][0]["proof"], "external", []) if r["rows"] else []
 check("exec 外部取得: 超過は t2 だけ", [x["instance"] for x in r["rows"]] == ['q.over("t2")'] and ext and ext[0]["via"].startswith("exec:"), r["rows"])
+t0 = time.time()
+p = run("infer", "up(X)", "tests/fixtures/slow", "--allow-exec", "--exec-timeout-ms", "300", ok_codes=(2,))
+dt = time.time() - t0
+check(f"exec: 制限時間で止める（{dt:.2f} 秒）", dt < 2 and "ms で終わりませんでした" in p.stderr, p.stderr)
+
+r = j("abduce", 'mine("svc1")', "tests/fixtures/strhole")
+cls = r["questions"][0]["classes"] if r["questions"] else []
+check("文字列の hole: 一致とそれ以外に分かれる", [x["answer"] for x in r["tree"]["branches"]] == ['?team == "core"', '?team != "core"'], r.get("tree"))
+
+r = j("diagnose", "tests/fixtures/prio")
+fixes = [[i["id"] for i in c["remove"]] for c in r["corrections"]]
+check("優先度: 同じコストなら優先度の低いルールを外す", fixes == [["prio.r_lo"]], fixes)
+r = j("audit", "tests/fixtures/prio")
+inv = [f for f in r["findings"] if f["code"] == "priority_inversion"]
+check("優先度: 原則より低い優先度の例外を警告", len(inv) == 1 and "r_waive" in inv[0]["message"], r["findings"])
 
 # ---------------------------------------------------------------- receipts, store, determinism
 tmp = tempfile.mkdtemp()
@@ -140,16 +158,28 @@ try:
     st = os.path.join(tmp, "state")
     key = os.path.join(tmp, "key.hex")
     run("keygen", key)
+    pub = key + ".pub"
     out = json.loads(run("abduce", 'allow("req4")', K, *V, "--sign", key, "--state", st, "--json").stdout)
     rp = out["receipt_path"]
+    rep = json.loads(run("replay", rp, "--state", st, "--json", "--pubkey", pub).stdout)
+    check("Receipt: 信頼済みの鍵で署名・再生が一致", rep["ok"] and rep["signature"] == "valid" and rep["result_match"] and rep["proof_match"], rep)
     rep = json.loads(run("replay", rp, "--state", st, "--json").stdout)
-    check("Receipt: 署名つきで再生が一致", rep["ok"] and rep["signature"] == "valid" and rep["result_match"] and rep["proof_match"], rep)
+    check("Receipt: 鍵を指定しないと「未確認の鍵」", rep["ok"] and rep["signature"] == "untrusted", rep)
     rc = json.load(open(rp))
     rc["result"]["decision"] = "holds"
     bad = os.path.join(tmp, "bad.json")
     json.dump(rc, open(bad, "w"))
     rep = json.loads(run("replay", bad, "--state", st, "--json", ok_codes=(1,)).stdout)
     check("Receipt: 書き換えると署名が無効", not rep["ok"] and rep["signature"] == "invalid", rep)
+    # an attacker re-signs a forged receipt with their own key
+    evil = os.path.join(tmp, "evil.hex")
+    run("keygen", evil)
+    out2 = json.loads(run("abduce", 'allow("req1")', K, *V, "--sign", evil, "--state", st, "--json").stdout)
+    rep = json.loads(run("replay", out2["receipt_path"], "--state", st, "--json", "--pubkey", pub, ok_codes=(1,)).stdout)
+    check("Receipt: 別の鍵で署名し直したものは信頼しない", not rep["ok"] and rep["signature"] == "untrusted", rep)
+    out3 = json.loads(run("infer", 'deny("req1")', K, *V, "--receipt", "--state", st, "--json").stdout)
+    rep = json.loads(run("replay", out3["receipt_path"], "--state", st, "--json", "--require-signed", ok_codes=(1,)).stdout)
+    check("Receipt: --require-signed で署名なしを拒否", not rep["ok"] and rep["signature"] == "unsigned", rep)
 
     db = os.path.join(tmp, "kb.db")
     run("store", "load", db, K, "--at", "2026-01-10T09:00:00Z")

@@ -3,7 +3,7 @@
 use crate::engine::{Syms, V};
 use crate::ir::{ExternalDecl, TypeKind, Value};
 use crate::kb::Kb;
-use crate::util::now_rfc3339;
+use crate::util::{now_rfc3339, run_limited};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,6 +19,41 @@ pub struct FetchRecord {
     pub at: String,
 }
 
+/// `exec:` runs a shell command, so it is off unless the caller opts in.
+#[derive(Clone, Debug)]
+pub struct ExecPolicy {
+    pub allow: bool,
+    pub timeout_ms: u64,
+    pub max_output: usize,
+}
+
+impl Default for ExecPolicy {
+    fn default() -> Self {
+        ExecPolicy { allow: false, timeout_ms: 10_000, max_output: 16 << 20 }
+    }
+}
+
+impl ExecPolicy {
+    /// Runs `sh -c cmd` with JSON on stdin; returns stdout.
+    pub fn run(&self, what: &str, cmd: &str, input: &[u8], env: &[(&str, &str)]) -> Result<Vec<u8>> {
+        if !self.allow {
+            bail!("{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
+        }
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(cmd);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let out = run_limited(c, input, Some(std::time::Duration::from_millis(self.timeout_ms)), self.max_output)
+            .map_err(|e| anyhow!("{what}: コマンドを実行できません: {e}"))?
+            .ok_or_else(|| anyhow!("{what}: コマンドが {} ms で終わりませんでした", self.timeout_ms))?;
+        if !out.status.success() {
+            bail!("{what}: コマンドが失敗しました（{}）: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(out.stdout)
+    }
+}
+
 struct Inner {
     cache: HashMap<(String, Vec<Option<V>>), Vec<u32>>,
     rows: Vec<(String, Box<[V]>, u32)>,
@@ -31,6 +66,7 @@ pub struct Ext {
     decls: HashMap<String, (ExternalDecl, Vec<TypeKind>)>,
     syms: Arc<Syms>,
     frozen: Option<Vec<FetchRecord>>,
+    pub exec: ExecPolicy,
     inner: Mutex<Inner>,
 }
 
@@ -66,6 +102,7 @@ impl Ext {
             decls,
             syms,
             frozen,
+            exec: ExecPolicy::default(),
             inner: Mutex::new(Inner { cache: HashMap::new(), rows: vec![], fetches: vec![], files: HashMap::new(), error: None }),
         }
     }
@@ -177,24 +214,12 @@ impl Ext {
             return parse_rows(&j);
         }
         if let Some(cmd) = decl.via.strip_prefix("exec:") {
-            use std::io::Write;
             let req = serde_json::json!({
                 "predicate": decl.name,
                 "args": args.iter().map(|a| a.as_ref().map(value_to_json).unwrap_or(serde_json::Value::Null)).collect::<Vec<_>>(),
             });
-            let mut child = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| anyhow!("{}: コマンドを起動できません: {e}", decl.name))?;
-            child.stdin.take().unwrap().write_all(req.to_string().as_bytes())?;
-            let out = child.wait_with_output()?;
-            if !out.status.success() {
-                bail!("{}: コマンドが失敗しました", decl.name);
-            }
-            let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| anyhow!("{}: コマンドの出力が JSON ではありません: {e}", decl.name))?;
+            let stdout = self.exec.run(&decl.name, cmd, req.to_string().as_bytes(), &[])?;
+            let j: serde_json::Value = serde_json::from_slice(&stdout).map_err(|e| anyhow!("{}: コマンドの出力が JSON ではありません: {e}", decl.name))?;
             return parse_rows(&j);
         }
         bail!("{}: @via は file:パス か exec:コマンド で書いてください", decl.name)
@@ -202,7 +227,7 @@ impl Ext {
 }
 
 /// Hole resolvers: `file:answers.json` (object keyed by hole name) or `exec:command` (prints a JSON value).
-pub fn resolve_hole(resolver: &str, hole: &str, ty: &TypeKind) -> Result<Option<Value>> {
+pub fn resolve_hole(resolver: &str, hole: &str, ty: &TypeKind, exec: &ExecPolicy) -> Result<Option<Value>> {
     let short = hole.rsplit('.').next().unwrap();
     let j = if let Some(path) = resolver.strip_prefix("file:") {
         let text = std::fs::read_to_string(path).map_err(|e| anyhow!("?{short}: {path} を読めません: {e}"))?;
@@ -212,11 +237,8 @@ pub fn resolve_hole(resolver: &str, hole: &str, ty: &TypeKind) -> Result<Option<
             None => return Ok(None),
         }
     } else if let Some(cmd) = resolver.strip_prefix("exec:") {
-        let out = std::process::Command::new("sh").arg("-c").arg(cmd).env("DAIGO_HOLE", hole).output()?;
-        if !out.status.success() {
-            return Ok(None);
-        }
-        serde_json::from_slice(&out.stdout).map_err(|e| anyhow!("?{short}: resolver の出力が JSON ではありません: {e}"))?
+        let stdout = exec.run(&format!("?{short}"), cmd, b"", &[("DAIGO_HOLE", hole)])?;
+        serde_json::from_slice(&stdout).map_err(|e| anyhow!("?{short}: resolver の出力が JSON ではありません: {e}"))?
     } else {
         bail!("?{short}: @resolver は file:パス か exec:コマンド で書いてください");
     };

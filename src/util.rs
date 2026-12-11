@@ -106,3 +106,63 @@ mod tests {
         assert!(parse_date("2026-02-30").is_err());
     }
 }
+
+pub struct Limited {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs a command with input, a wall-clock limit and an output cap.
+/// On timeout the whole process group is killed and None is returned.
+pub fn run_limited(mut cmd: std::process::Command, input: &[u8], timeout: Option<std::time::Duration>, max_out: usize) -> Result<Option<Limited>> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let reader = |r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = vec![];
+            let _ = r.take(max_out as u64 + 1).read_to_end(&mut buf);
+            buf
+        })
+    };
+    let out_t = reader(Box::new(child.stdout.take().unwrap()));
+    let err_t = reader(Box::new(child.stderr.take().unwrap()));
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if deadline.map_or(false, |d| Instant::now() >= d) {
+            kill_tree(&mut child);
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    if stdout.len() > max_out {
+        return Err(anyhow!("出力が上限 {max_out} バイトを超えました"));
+    }
+    Ok(Some(Limited { status, stdout, stderr }))
+}
+
+pub fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{}", child.id())).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}

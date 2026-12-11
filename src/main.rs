@@ -62,6 +62,12 @@ struct Common {
     /// スナップショットと Receipt の置き場所
     #[arg(long, default_value = ".daigo")]
     state: PathBuf,
+    /// external / resolver の exec:（シェルコマンド）の実行を許す
+    #[arg(long)]
+    allow_exec: bool,
+    /// exec: 1 回あたりの制限時間
+    #[arg(long, default_value_t = 10_000)]
+    exec_timeout_ms: u64,
 }
 
 #[derive(Subcommand)]
@@ -102,6 +108,12 @@ enum Cmd {
         state: PathBuf,
         #[arg(long)]
         json: bool,
+        /// 信頼する公開鍵（16 進か、それを書いたファイル。くり返し可）。指定するとこの鍵の署名だけを有効とする
+        #[arg(long)]
+        pubkey: Vec<String>,
+        /// 署名のない Receipt を NG にする
+        #[arg(long)]
+        require_signed: bool,
     },
     /// 署名鍵を作る
     Keygen { out: PathBuf },
@@ -239,7 +251,8 @@ fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, as_of: &AsOf, budget: &Bu
     if c.max_nodes.is_some() {
         b.max_nodes = c.max_nodes;
     }
-    let s = ops::Session::new(&kb, answers, valid.as_deref(), None, b.clone())?;
+    let mut s = ops::Session::new(&kb, answers, valid.as_deref(), None, b.clone())?;
+    s.ext.exec = ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(b.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() };
     let target = match goal {
         Some(g) => Some(kb.qualify_goal(&syntax::parse_atom_text(g)?)?),
         None => None,
@@ -331,9 +344,10 @@ fn real_main() -> Result<i32> {
                 run_op(&c, q.op, goal.as_deref(), &q.as_of, &q.budget, Some(pk))?;
             }
         }
-        Cmd::Replay { receipt: path, state, json } => {
+        Cmd::Replay { receipt: path, state, json, pubkey, require_signed } => {
             let st = receipt::StateDir { root: state };
-            let (out, _) = receipt::replay(&st, &path)?;
+            let keys = pubkey.iter().map(|k| receipt::parse_pubkey(k)).collect::<Result<Vec<_>>>()?;
+            let (out, _) = receipt::replay(&st, &path, &receipt::Trust { keys, require_signed })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
@@ -343,18 +357,25 @@ fn real_main() -> Result<i32> {
                     if out.result_match { "一致" } else { "不一致" },
                     if out.proof_match { "一致" } else { "不一致" },
                     match out.signature.as_str() {
-                        "valid" => "有効",
+                        "valid" => "有効（信頼済みの鍵）",
+                        "untrusted" => "整合（鍵は未確認）",
                         "invalid" => "無効",
                         _ => "なし",
                     },
                     if out.ok { "OK" } else { "NG" }
                 );
+                if let Some(r) = &out.reason {
+                    println!("  理由: {r}");
+                }
+                if out.signature == "untrusted" && out.reason.is_none() {
+                    println!("  注意: Receipt 自身に書かれた公開鍵で確かめただけです。--pubkey で信頼する鍵を指定してください");
+                }
             }
             return Ok(if out.ok { 0 } else { 1 });
         }
         Cmd::Keygen { out } => {
-            let pk = receipt::keygen(&out)?;
-            println!("秘密鍵を {} に書きました。公開鍵: {pk}", out.display());
+            let (pk, pub_path) = receipt::keygen(&out)?;
+            println!("秘密鍵を {} に、公開鍵を {} に書きました。公開鍵: {pk}", out.display(), pub_path.display());
         }
         Cmd::Store { cmd } => match cmd {
             StoreCmd::Load { db, paths, at } => {
@@ -368,9 +389,8 @@ fn real_main() -> Result<i32> {
                 }
                 cur.normalize();
                 kb::resolve(&cur).map_err(|e| anyhow!("読み込む前の検査で止めました: {e}"))?;
-                for m in &prog.modules {
-                    let r = st.load(m, at.as_deref())?;
-                    println!("{}: 追加 {}、撤回 {}、変更なし {}（記録 {}）", m.name, r.added, r.retracted, r.kept, r.at);
+                for (m, r) in prog.modules.iter().zip(st.load_many(&prog.modules, at.as_deref())?) {
+                    println!("{}: 追加 {}、撤回 {}、変更なし {}（記録 {}、tx{}）", m.name, r.added, r.retracted, r.kept, r.at, r.tx);
                 }
             }
             StoreCmd::Assert { db, module, statement, at } => {

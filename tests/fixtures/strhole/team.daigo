@@ -1,0 +1,6 @@
+# 文字列の hole: 知らない値は「他の値」として扱う
+module team
+
+hole ?team : str @ask("どのチームですか？")
+fact owner("svc1", "core")
+rule r_mine: mine(S) when owner(S, T), ?team == T

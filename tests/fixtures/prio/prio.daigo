@@ -1,0 +1,14 @@
+# 優先度: 同じコストの修正案では優先度の低いルールを外す／例外の優先度が原則より低いと警告
+module prio
+
+fact req("a")
+fact req("b")
+fact req("c")
+fact req("d")
+fact req("e")
+rule r_hi [authority: team_rule, priority: 20]: blocked(X) when req(X)
+rule r_lo [authority: team_rule, priority: 5]: open(X) when req(X)
+constraint c_exclusive [hard]: forbid blocked(X), open(X)
+
+rule r_base [priority: 10]: deny(X) when req(X) unless waived(X)
+rule r_waive [priority: 3]: waived(X) when req(X), X == "a"

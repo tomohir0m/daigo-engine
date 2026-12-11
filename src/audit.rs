@@ -184,6 +184,22 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
             }
         }
     }
+    // priority: an exception is written with a higher priority than the rule it overrides
+    for r in &kb.rules {
+        let mut seen = BTreeSet::new();
+        for atom in r.rule.unless.iter().flatten().filter_map(|l| if let Lit::Atom { atom } = l { Some(atom) } else { None }) {
+            for d in heads(&atom.pred) {
+                if d.rule.priority < r.rule.priority && seen.insert(d.id.clone()) {
+                    out.push(f(
+                        "warning",
+                        "priority_inversion",
+                        format!("{}（優先度 {}）は {}（優先度 {}）の例外ですが、優先度が原則より低くなっています", d.id, d.rule.priority, r.id, r.rule.priority),
+                        vec![d.id.clone(), r.id.clone()],
+                    ));
+                }
+            }
+        }
+    }
     // holes
     let mut used = vec![];
     for r in &kb.rules {

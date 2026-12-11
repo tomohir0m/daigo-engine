@@ -3,7 +3,7 @@
 use crate::ir::*;
 use crate::syntax::atom_text;
 use anyhow::{anyhow, bail, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const DEFAULT_AUTHORITIES: [&str; 4] = ["llm_assumed", "team_rule", "corporate_policy", "statutory"];
 pub const BUILTIN_TYPES: [&str; 6] = ["bool", "int", "str", "date", "money", "id"];
@@ -72,6 +72,15 @@ pub struct Kb {
     pub holes: BTreeMap<String, KHole>,
     pub queries: Vec<(String, Query)>,
     pub modules: Vec<(String, Option<String>)>,
+    /// item id -> position in facts / assumes / rules
+    pub index: HashMap<String, ItemIdx>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ItemIdx {
+    Fact(usize),
+    Assume(usize),
+    Rule(usize),
 }
 
 impl Kb {
@@ -272,6 +281,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
         holes: BTreeMap::new(),
         queries: vec![],
         modules: prog.modules.iter().map(|m| (m.name.clone(), m.version.clone())).collect(),
+        index: HashMap::new(),
     };
     // imports and types first
     for m in &prog.modules {
@@ -459,6 +469,17 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
             bail!("?{h} は hole として宣言されていません");
         }
     }
+    let mut index = HashMap::new();
+    for (i, f) in kb.facts.iter().enumerate() {
+        index.insert(f.id.clone(), ItemIdx::Fact(i));
+    }
+    for (i, a) in kb.assumes.iter().enumerate() {
+        index.insert(a.id.clone(), ItemIdx::Assume(i));
+    }
+    for (i, r) in kb.rules.iter().enumerate() {
+        index.insert(r.id.clone(), ItemIdx::Rule(i));
+    }
+    kb.index = index;
     Ok(kb)
 }
 

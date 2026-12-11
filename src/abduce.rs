@@ -148,7 +148,7 @@ struct Leaf {
     witness: BTreeMap<HoleId, V>,
 }
 
-fn decode(comp: &Compiled, h: HoleId, raw: &str, other: &mut u32) -> Option<V> {
+fn decode(comp: &Compiled, h: HoleId, raw: &str, others: &mut HashMap<i64, u32>) -> Option<V> {
     let ty = &comp.hole_types[h as usize];
     match ty {
         TypeKind::Bool => match raw.trim() {
@@ -160,12 +160,12 @@ fn decode(comp: &Compiled, h: HoleId, raw: &str, other: &mut u32) -> Option<V> {
         TypeKind::Date => parse_int(raw).map(|d| V::Date(d as i32)),
         TypeKind::Str | TypeKind::Id | TypeKind::Enum { .. } => {
             let n = parse_int(raw)?;
-            let known = n >= 0 && (n as usize) < comp.syms.len();
-            if known {
+            if n >= 0 && (n as usize) < comp.syms.len() {
                 Some(V::Str(n as u32))
             } else {
-                *other += 1;
-                Some(V::Str(comp.syms.intern(&format!("（他の値 {}）", other))))
+                // an unseen string; equal raw values stay equal across holes
+                let next = others.len() as u32 + 1;
+                Some(V::Str(Syms::other(*others.entry(n).or_insert(next))))
             }
         }
     }
@@ -205,14 +205,14 @@ fn enumerate(comp: &Compiled, conds: &[GCmp], holes: &[HoleId], max_leaves: usiz
     let mut truncated = false;
     let mut pattern = vec![];
     fn dfs(z3: &mut Z3, n: usize, pattern: &mut Vec<bool>, leaves: &mut Vec<Leaf>, max: usize, truncated: &mut bool, names: &[String], holes: &[HoleId], comp: &Compiled) -> Result<()> {
-        if leaves.len() >= max {
+        if leaves.len() >= max || z3.expired() {
             *truncated = true;
             return Ok(());
         }
         let i = pattern.len();
         if i == n {
             let vals = z3.values(names)?;
-            let mut other = 0;
+            let mut other = HashMap::new();
             let mut witness = BTreeMap::new();
             for (h, raw) in holes.iter().zip(vals) {
                 if let Some(v) = decode(comp, *h, &raw, &mut other) {
@@ -344,16 +344,28 @@ impl<'a> Ctx<'a> {
 /// The possible model over-approximates (it may join conclusions of different answers);
 /// this enumerates the answers with z3 and keeps only what some answer really produces.
 /// None when there is nothing to refine or too many answers to enumerate.
+/// Conditions that matter for `roots`, in a stable order.
+fn cone(s: &Session, comp: &Compiled, base: &[Option<V>], env: &Model, roots: &[(PredId, u32)]) -> Vec<GCmp> {
+    let none = HashSet::new();
+    let limits = s.limits();
+    comp.relevant_conds(&EvalCfg { holes: base, disabled: &none, ext: &s.ext, limits: &limits }, env, roots).into_iter().collect()
+}
+
+fn all_rows(env: &Model, preds: &[PredId]) -> Vec<(PredId, u32)> {
+    let p = env.possible();
+    preds.iter().flat_map(|&pr| (0..p.rels[pr as usize].tuples.len() as u32).map(move |i| (pr, i))).collect()
+}
+
 pub fn refine(s: &Session, comp: &Compiled, base: &[Option<V>], env: &Model, preds: &[PredId]) -> Option<Refined> {
     env.p.as_ref()?;
     if !comp.stratified {
         return None;
     }
-    let conds: Vec<GCmp> = env.conds.iter().cloned().collect();
+    let conds = cone(s, comp, base, env, &all_rows(env, preds));
     let mut vars: BTreeSet<HoleId> = BTreeSet::new();
     conds.iter().for_each(|c| vars.extend(holes_of(c)));
     let vars: Vec<HoleId> = vars.into_iter().collect();
-    let mut z3 = Z3::start().ok()?;
+    let mut z3 = Z3::start(s.limits().deadline).ok()?;
     let (leaves, truncated) = enumerate(comp, &conds, &vars, 512, &mut z3).ok()?;
     drop(z3);
     if truncated {
@@ -399,7 +411,7 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
         if let Some(r) = &kh.decl.resolver {
             let got = match &s.frozen_resolved {
                 Some(fz) => fz.get(name).cloned(),
-                None => resolve_hole(r, name, &kh.ty)?,
+                None => resolve_hole(r, name, &kh.ty, &s.ext.exec)?,
             };
             if let Some(v) = got {
                 s.resolved.lock().unwrap().insert(name.clone(), v.clone());
@@ -414,6 +426,16 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
     let env = s.eval(&comp, &base_holes, &none)?;
     let mut partial = env.partial.clone();
     let unknown: Vec<HoleId> = env.unknown_holes.iter().copied().collect();
+    // only conditions that can change the outcome: goal instances, their confirmation copies, hard violations
+    let conds: Vec<GCmp> = if unknown.is_empty() || !comp.stratified {
+        env.conds.iter().cloned().collect()
+    } else {
+        let mut roots: Vec<(PredId, u32)> = g.matches(&comp, env.possible()).into_iter().map(|i| (g.pred, i)).collect();
+        let mut preds: Vec<PredId> = comp.free.get(&g.pred).into_iter().copied().collect();
+        preds.extend(comp.viol.iter().filter(|(ci, _)| s.kb.constraints[**ci].c.hard).map(|(_, v)| v.0));
+        roots.extend(all_rows(&env, &preds));
+        cone(s, &comp, &base_holes, &env, &roots)
+    };
     let mut out = AbduceOut {
         status: "ok".into(),
         goal: g.text.clone(),
@@ -428,26 +450,27 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
         smt_checks: 0,
         partial_reason: None,
     };
-    if unknown.is_empty() {
+    if unknown.is_empty() || conds.is_empty() {
         out.determined = true;
+        out.unneeded = unknown.iter().map(|h| comp.hole_short(*h)).collect();
         out.outcome = Some(outcome(s.kb, &comp, &env, &g));
         out.status = if partial.is_some() { "partial".into() } else { "ok".into() };
         out.partial_reason = partial;
         return Ok(out);
     }
-    let conds: Vec<GCmp> = env.conds.iter().cloned().collect();
     let mut in_conds: BTreeSet<HoleId> = BTreeSet::new();
     for c in &conds {
         in_conds.extend(holes_of(c));
     }
     let vars: Vec<HoleId> = in_conds.iter().copied().collect();
     let max_leaves = s.budget.max_nodes.unwrap_or(4096) as usize;
-    let mut z3 = Z3::start()?;
+    let mut z3 = Z3::start(s.limits().deadline)?;
     let (leaves, truncated) = enumerate(&comp, &conds, &vars, max_leaves, &mut z3)?;
     out.smt_checks = z3.checks;
+    let expired = z3.expired();
     drop(z3);
     if truncated {
-        partial = Some(format!("分岐が多すぎるため {max_leaves} 通りで打ち切りました"));
+        partial = Some(if expired { "時間の上限に達したため、分岐を途中までしか調べていません".to_string() } else { format!("分岐が多すぎるため {max_leaves} 通りで打ち切りました") });
     }
     // evaluate every pattern
     let results: Vec<Result<Outcome>> = leaves

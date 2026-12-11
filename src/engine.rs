@@ -35,7 +35,14 @@ pub struct Syms {
     inner: RwLock<SymInner>,
 }
 
+/// Ids from here up stand for strings outside the symbol table ("some other value"),
+/// so the shared table never grows with solver witnesses.
+pub const OTHER_BASE: u32 = u32::MAX - (1 << 20);
+
 impl Syms {
+    pub fn other(k: u32) -> u32 {
+        u32::MAX - k.min(1 << 20)
+    }
     pub fn intern(&self, s: &str) -> u32 {
         if let Some(&i) = self.inner.read().unwrap().map.get(s) {
             return i;
@@ -53,7 +60,11 @@ impl Syms {
         self.inner.read().unwrap().strs.len()
     }
     pub fn str(&self, i: u32) -> String {
-        self.inner.read().unwrap().strs[i as usize].clone()
+        match self.inner.read().unwrap().strs.get(i as usize) {
+            Some(s) => s.clone(),
+            None if i > OTHER_BASE => format!("（他の値 {}）", u32::MAX - i),
+            None => format!("（不明な記号 {i}）"),
+        }
     }
     pub fn to_v(&self, v: &Value) -> Result<V> {
         Ok(match v {
@@ -76,7 +87,10 @@ impl Syms {
     }
     fn cmp_str(&self, a: u32, b: u32) -> std::cmp::Ordering {
         let g = self.inner.read().unwrap();
-        g.strs[a as usize].cmp(&g.strs[b as usize])
+        match (g.strs.get(a as usize), g.strs.get(b as usize)) {
+            (Some(x), Some(y)) => x.cmp(y),
+            _ => a.cmp(&b),
+        }
     }
 }
 
@@ -1287,6 +1301,82 @@ impl Compiled {
         Ok(model)
     }
 
+    /// Hole conditions that can change whether any of `roots` (tuples of the possible model) holds:
+    /// the ground cone of influence through uncertain tuples, over every derivation.
+    pub fn relevant_conds(&self, cfg: &EvalCfg, model: &Model, roots: &[(PredId, u32)]) -> BTreeSet<GCmp> {
+        let Some(p) = model.p.as_ref() else { return BTreeSet::new() };
+        let c = &model.c;
+        let uncertain = |pred: PredId, t: &[V]| c.rels[pred as usize].get(t).is_none();
+        let conds = RefCell::new(BTreeSet::new());
+        let steps = Cell::new(0u64);
+        let stop = RefCell::new(None);
+        let limits = Limits { deadline: None, max_tuples: 0 };
+        let ctx = Ctx { comp: self, holes: cfg.holes, ext: cfg.ext, mode: Mode::Possible, pos_db: p, neg_db: c, conds: &conds, steps: &steps, stop: &stop, limits: &limits };
+        type Firing = (Vec<GCmp>, Vec<(PredId, u32)>);
+        let mut edges: HashMap<(PredId, u32), Vec<Firing>> = HashMap::new();
+        for (ri, r) in self.rules.iter().enumerate() {
+            if r.item.as_ref().map_or(false, |it| cfg.disabled.contains(it)) {
+                continue;
+            }
+            let mut out = vec![];
+            ctx.join(ri, 0, &mut vec![None; r.var_names.len()], &mut vec![], None, &mut out);
+            for (hp, t, d) in out {
+                if !uncertain(hp, &t) {
+                    continue;
+                }
+                let (Some(hi), Deriv::Rule { binds, pos, .. }) = (p.rels[hp as usize].get(&t), d) else { continue };
+                let b: Vec<Option<V>> = binds.iter().map(|v| Some(*v)).collect();
+                let (mut gc, mut deps, mut k) = (vec![], vec![], 0);
+                for l in &r.body {
+                    match l {
+                        CLit::Pos(a) => {
+                            let row = pos[k];
+                            k += 1;
+                            if !self.preds[a.pred as usize].external && uncertain(a.pred, &p.rels[a.pred as usize].tuples[row as usize]) {
+                                deps.push((a.pred, row));
+                            }
+                        }
+                        CLit::Neg(a) => {
+                            if self.preds[a.pred as usize].external {
+                                continue;
+                            }
+                            let t: Option<Vec<V>> = a.args.iter().map(|x| ctx.known(x, &b)).collect();
+                            if let Some(i) = t.and_then(|t| p.rels[a.pred as usize].get(&t)) {
+                                deps.push((a.pred, i));
+                            }
+                        }
+                        CLit::Cmp(op, l, rr) => {
+                            if let (Some(x), Some(y)) = (ctx.eval(l, &b), ctx.eval(rr, &b)) {
+                                if matches!(x, Ev::U(_)) || matches!(y, Ev::U(_)) {
+                                    let g = |e: Ev| match e {
+                                        Ev::K(v) => GTerm::Const(v),
+                                        Ev::U(g) => g,
+                                    };
+                                    gc.push(GCmp { op: *op, l: g(x), r: g(y) });
+                                }
+                            }
+                        }
+                        CLit::Bind(..) => {}
+                    }
+                }
+                edges.entry((hp, hi)).or_default().push((gc, deps));
+            }
+        }
+        let mut out = BTreeSet::new();
+        let mut seen: HashSet<(PredId, u32)> = HashSet::new();
+        let mut stack: Vec<(PredId, u32)> = roots.iter().copied().filter(|(pr, i)| uncertain(*pr, &p.rels[*pr as usize].tuples[*i as usize])).collect();
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            for (gc, deps) in edges.get(&n).map(|v| v.as_slice()).unwrap_or(&[]) {
+                out.extend(gc.iter().cloned());
+                stack.extend(deps.iter().copied());
+            }
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scc(&self, rules: &[usize], preds: &[PredId], target: &mut Db, other: Option<&Db>, mode: Mode, cfg: &EvalCfg, conds: &RefCell<BTreeSet<GCmp>>, steps: &Cell<u64>, stop: &RefCell<Option<String>>) {
         let rules: Vec<usize> = rules.iter().copied().filter(|&ri| self.rules[ri].item.as_ref().map_or(true, |it| !cfg.disabled.contains(it))).collect();
@@ -1679,6 +1769,17 @@ rule r2 [authority: team_rule]: release(X) when req(X)
 ");
         let (_, c, m, _) = run(&src2, &[]);
         assert!(!has(&c, &m.c, "deny(\"a\")"));
+    }
+
+    #[test]
+    fn other_strings_stay_outside_the_table() {
+        let syms = Syms::default();
+        let a = syms.intern("a");
+        let (x, y) = (Syms::other(1), Syms::other(2));
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms.str(x), "（他の値 1）");
+        assert!(compare(&syms, CmpOp::Ne, V::Str(x), V::Str(a)) && compare(&syms, CmpOp::Ne, V::Str(x), V::Str(y)));
+        assert!(compare(&syms, CmpOp::Eq, V::Str(x), V::Str(Syms::other(1))));
     }
 
     #[test]

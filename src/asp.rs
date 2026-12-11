@@ -1,11 +1,10 @@
 //! ASP backend (clingo subprocess): non-stratified programs and minimal correction sets.
 
 use crate::engine::*;
-use crate::util::quote;
+use crate::util::{quote, run_limited};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 pub fn clingo_bin() -> String {
     std::env::var("DAIGO_CLINGO").unwrap_or_else(|_| "clingo".into())
@@ -59,20 +58,29 @@ fn cmp_sym(op: crate::ir::CmpOp) -> &'static str {
     }
 }
 
-/// Relaxable items for diagnose: (item id, cost).
+/// Relaxable items for diagnose: (item id, cost, priority).
 pub struct Relax {
-    pub items: Vec<(String, i64)>,
+    pub items: Vec<(String, i64, i64)>,
+}
+
+/// Optimisation levels, highest first: repair cost, soft constraints by (authority, priority),
+/// then the priority of removed rules as a tie-break.
+const RELAX_LEVEL: i64 = 1 << 30;
+
+pub fn soft_level(authority: u8, priority: i64) -> i64 {
+    1 + authority as i64 * 1000 + priority.clamp(0, 999)
 }
 
 /// Writes the program. Rules whose comparisons mention unanswered holes are left out (treated as false).
 fn program(c: &Compiled, cfg: &EvalCfg, relax: Option<&Relax>) -> Result<String> {
     let mut s = String::new();
-    let rid: HashMap<&str, usize> = relax.map(|r| r.items.iter().enumerate().map(|(i, (id, _))| (id.as_str(), i)).collect()).unwrap_or_default();
+    let rid: HashMap<&str, usize> = relax.map(|r| r.items.iter().enumerate().map(|(i, (id, ..))| (id.as_str(), i)).collect()).unwrap_or_default();
     if let Some(r) = relax {
-        for (i, (_, cost)) in r.items.iter().enumerate() {
-            s.push_str(&format!("{{ keep({i}) }}.\nrelax_cost({i},{cost}).\n"));
+        for (i, (_, cost, prio)) in r.items.iter().enumerate() {
+            s.push_str(&format!("{{ keep({i}) }}.\nrelax_cost({i},{cost}).\nrelax_prio({i},{}).\n", (*prio).max(0)));
         }
-        s.push_str("#minimize { C@100,I : relax_cost(I,C), not keep(I) }.\n");
+        s.push_str(&format!("#minimize {{ C@{RELAX_LEVEL},I : relax_cost(I,C), not keep(I) }}.\n"));
+        s.push_str("#minimize { P@0,I : relax_prio(I,P), not keep(I) }.\n");
     }
     for b in &c.base {
         if cfg.disabled.contains(&b.item) {
@@ -139,22 +147,30 @@ fn program(c: &Compiled, cfg: &EvalCfg, relax: Option<&Relax>) -> Result<String>
     Ok(s)
 }
 
-fn run(prog: &str, args: &[&str], timeout_ms: Option<u64>) -> Result<serde_json::Value> {
+/// None: the deadline passed before clingo answered (the process is killed).
+/// With a second or more left, clingo's own limit lets it report the best answer so far.
+fn run(prog: &str, args: &[&str], timeout_ms: Option<u64>) -> Result<Option<serde_json::Value>> {
     let mut cmd = Command::new(clingo_bin());
     cmd.arg("--outf=2").args(args);
     if let Some(t) = timeout_ms {
-        cmd.arg(format!("--time-limit={}", (t / 1000).max(1)));
+        if t == 0 {
+            return Ok(None);
+        }
+        if t >= 1000 {
+            cmd.arg(format!("--time-limit={}", t / 1000));
+        }
     }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow!("clingo を起動できません（{}）: {e}", clingo_bin()))?;
-    child.stdin.take().unwrap().write_all(prog.as_bytes())?;
-    let out = child.wait_with_output()?;
+    let hard = timeout_ms.map(|t| std::time::Duration::from_millis(t + if t >= 1000 { 500 } else { 0 }));
+    let Some(out) = run_limited(cmd, prog.as_bytes(), hard, 256 << 20).map_err(|e| anyhow!("clingo を実行できません（{}）: {e}", clingo_bin()))? else {
+        return Ok(None);
+    };
     let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| anyhow!("clingo の出力を読めません: {}", String::from_utf8_lossy(&out.stderr)))?;
-    Ok(j)
+    Ok(Some(j))
+}
+
+/// The search stopped early (time limit), so the answer may be incomplete.
+fn interrupted(j: &serde_json::Value) -> bool {
+    j.get("Result").and_then(|r| r.as_str()) == Some("UNKNOWN") || j.get("Models").and_then(|m| m.get("More")).and_then(|m| m.as_str()) == Some("yes")
 }
 
 fn witnesses(j: &serde_json::Value) -> Vec<(Vec<String>, Vec<i64>)> {
@@ -249,10 +265,13 @@ fn date_columns(c: &Compiled) -> HashMap<PredId, Vec<bool>> {
 pub fn stable_into(c: &Compiled, cfg: &EvalCfg, model: &mut Model) -> Result<()> {
     let prog = program(c, cfg, None)?;
     let dates = date_columns(c);
-    let timeout = cfg.limits.deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
+    let timeout = || cfg.limits.deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
     let mut sets = vec![];
     for mode in ["cautious", "brave"] {
-        let j = run(&prog, &["--enum-mode", mode, "0"], timeout)?;
+        let j = run(&prog, &["--enum-mode", mode, "0"], timeout())?.ok_or_else(|| anyhow!("時間の上限に達したため、安定モデルを求められませんでした"))?;
+        if interrupted(&j) {
+            bail!("時間の上限に達したため、安定モデルを最後まで調べられませんでした");
+        }
         if j.get("Result").and_then(|r| r.as_str()) == Some("UNSATISFIABLE") {
             bail!("unless の循環のため、矛盾のない結論の組（安定モデル）がありません");
         }
@@ -292,7 +311,9 @@ pub fn mcs(c: &Compiled, cfg: &EvalCfg, relax: &Relax, extra: &str, soft: &[(Pre
         prog.push_str(&format!("#minimize {{ {w}@{prio},{tuple} : {atom} }}.\n"));
     }
     prog.push_str("#show keep/1.\n");
-    let j = run(&prog, &["--opt-mode=optN", "0"], timeout_ms)?;
+    let Some(j) = run(&prog, &["--opt-mode=optN", "0"], timeout_ms)? else {
+        return Ok(McsResult { sets: vec![], unsat: false, partial: true });
+    };
     let result = j.get("Result").and_then(|r| r.as_str()).unwrap_or("");
     if result == "UNSATISFIABLE" {
         return Ok(McsResult { sets: vec![], unsat: true, partial: false });

@@ -4,7 +4,7 @@
 use crate::asp::{self, Relax};
 use crate::engine::*;
 use crate::ir::*;
-use crate::kb::Kb;
+use crate::kb::{ItemIdx, Kb};
 use crate::ops::*;
 use crate::syntax::atom_text;
 use anyhow::Result;
@@ -73,36 +73,43 @@ pub struct DiagnoseOut {
 }
 
 fn item_ref(kb: &Kb, id: &str) -> ItemRef {
-    if let Some(f) = kb.facts.iter().find(|f| f.id == id) {
-        return ItemRef { id: id.into(), kind: "fact".into(), text: atom_text(&f.fact.atom), authority: Some(kb.level_name(f.level)), relaxable: true, src: f.fact.meta.src.clone() };
-    }
-    if let Some(a) = kb.assumes.iter().find(|a| a.id == id) {
-        return ItemRef { id: id.into(), kind: "assume".into(), text: atom_text(&a.a.atom), authority: Some(format!("by {}", a.a.by)), relaxable: true, src: a.a.meta.src.clone() };
-    }
-    if let Some(r) = kb.rules.iter().find(|r| r.id == id) {
-        return ItemRef {
+    match kb.index.get(id) {
+        Some(ItemIdx::Fact(i)) => {
+            let f = &kb.facts[*i];
+            ItemRef { id: id.into(), kind: "fact".into(), text: atom_text(&f.fact.atom), authority: Some(kb.level_name(f.level)), relaxable: true, src: f.fact.meta.src.clone() }
+        }
+        Some(ItemIdx::Assume(i)) => {
+            let a = &kb.assumes[*i];
+            ItemRef { id: id.into(), kind: "assume".into(), text: atom_text(&a.a.atom), authority: Some(format!("by {}", a.a.by)), relaxable: true, src: a.a.meta.src.clone() }
+        }
+        Some(ItemIdx::Rule(i)) => {
+            let r = &kb.rules[*i];
+            ItemRef {
             id: id.into(),
             kind: "rule".into(),
             text: format!("{}{}（{}）", if r.rule.sealed { "sealed " } else { "" }, r.id, atom_text(&r.rule.head)),
             authority: Some(r.rule.authority.clone()),
-            relaxable: !r.rule.sealed && !r.bridge,
-            src: r.rule.meta.src.clone(),
-        };
+                relaxable: !r.rule.sealed && !r.bridge,
+                src: r.rule.meta.src.clone(),
+            }
+        }
+        None => ItemRef { id: id.into(), kind: "other".into(), text: id.into(), authority: None, relaxable: false, src: None },
     }
-    ItemRef { id: id.into(), kind: "other".into(), text: id.into(), authority: None, relaxable: false, src: None }
 }
 
 fn cost(kb: &Kb, id: &str) -> i64 {
-    if let Some(a) = kb.assumes.iter().find(|a| a.id == id) {
-        return if a.a.confirmed { 3 } else { 1 };
+    match kb.index.get(id) {
+        Some(ItemIdx::Assume(i)) => {
+            if kb.assumes[*i].a.confirmed {
+                3
+            } else {
+                1
+            }
+        }
+        Some(ItemIdx::Fact(_)) => 5,
+        Some(ItemIdx::Rule(i)) => 10 + 10 * kb.rules[*i].level as i64,
+        None => 100,
     }
-    if kb.facts.iter().any(|f| f.id == id) {
-        return 5;
-    }
-    if let Some(r) = kb.rules.iter().find(|r| r.id == id) {
-        return 10 + 10 * r.level as i64;
-    }
-    100
 }
 
 fn universe(comp: &Compiled) -> Vec<String> {
@@ -113,7 +120,11 @@ fn universe(comp: &Compiled) -> Vec<String> {
 
 fn corrections(kb: &Kb, sets: Vec<(Vec<String>, i64, Vec<i64>)>) -> Vec<Correction> {
     sets.into_iter()
-        .map(|(ids, cost, pen)| Correction { remove: ids.iter().map(|i| item_ref(kb, i)).collect(), cost, soft_penalty: pen.into_iter().skip(1).collect() })
+        .map(|(ids, cost, pen)| {
+            // costs: [repair, soft levels..., priority tie-break]
+            let n = pen.len().saturating_sub(1);
+            Correction { remove: ids.iter().map(|i| item_ref(kb, i)).collect(), cost, soft_penalty: pen.into_iter().take(n).skip(1).collect() }
+        })
         .collect()
 }
 
@@ -175,7 +186,11 @@ pub fn diagnose(s: &Session, target: Option<&Atom>) -> Result<DiagnoseOut> {
             out.conflicts.push(Conflict { violation: text, constraint: k.id.clone(), mus: set.iter().map(|x| item_ref(s.kb, x)).collect(), proof });
         }
     }
-    let relax = Relax { items: uni.iter().filter(|x| item_ref(s.kb, x).relaxable).map(|x| (x.clone(), cost(s.kb, x))).collect() };
+    let prio = |x: &str| match s.kb.index.get(x) {
+        Some(ItemIdx::Rule(i)) => s.kb.rules[*i].rule.priority,
+        _ => 0,
+    };
+    let relax = Relax { items: uni.iter().filter(|x| item_ref(s.kb, x).relaxable).map(|x| (x.clone(), cost(s.kb, x), prio(x))).collect() };
     let mut hard = String::new();
     let mut soft = vec![];
     for (ci, (p, vars)) in &comp.viol {
@@ -183,7 +198,7 @@ pub fn diagnose(s: &Session, target: Option<&Atom>) -> Result<DiagnoseOut> {
         if k.c.hard {
             hard.push_str(&asp::integrity_for(*p, vars.len()));
         } else {
-            soft.push((*p, k.c.weight, 1 + k.level as i64));
+            soft.push((*p, k.c.weight, asp::soft_level(k.level, k.c.priority)));
         }
     }
     let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);

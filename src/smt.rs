@@ -3,6 +3,10 @@
 use anyhow::{anyhow, bail, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Instant;
+
+/// Per-check limit when the query has no time budget.
+const DEFAULT_CHECK_MS: u64 = 10_000;
 
 pub fn z3_bin() -> String {
     std::env::var("DAIGO_Z3").unwrap_or_else(|_| "z3".into())
@@ -19,12 +23,22 @@ pub struct Z3 {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     pub checks: u64,
+    deadline: Option<Instant>,
 }
 
 impl Z3 {
-    pub fn start() -> Result<Z3> {
-        let mut child = Command::new(z3_bin())
-            .args(["-in", "-smt2"])
+    /// Each check is limited to the time left (z3 `-t`); past the deadline z3 exits on its own (`-T`).
+    pub fn start(deadline: Option<Instant>) -> Result<Z3> {
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
+        if left == Some(0) {
+            bail!("時間の上限に達しました");
+        }
+        let mut cmd = Command::new(z3_bin());
+        cmd.args(["-in", "-smt2"]).arg(format!("-t:{}", left.unwrap_or(DEFAULT_CHECK_MS).max(1)));
+        if let Some(l) = left {
+            cmd.arg(format!("-T:{}", l / 1000 + 1));
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -32,7 +46,7 @@ impl Z3 {
             .map_err(|e| anyhow!("z3 を起動できません（{}）: {e}", z3_bin()))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut z = Z3 { child, stdin, stdout, checks: 0 };
+        let mut z = Z3 { child, stdin, stdout, checks: 0, deadline };
         z.send("(set-option :produce-models true)")?;
         Ok(z)
     }
@@ -71,13 +85,21 @@ impl Z3 {
         Ok(t)
     }
 
+    pub fn expired(&self) -> bool {
+        self.deadline.map_or(false, |d| Instant::now() >= d)
+    }
+
     pub fn check(&mut self) -> Result<bool> {
+        if self.expired() {
+            bail!("時間の上限に達しました");
+        }
         self.checks += 1;
         self.send("(check-sat)")?;
         let r = self.read_sexp()?;
         match r.as_str() {
             "sat" => Ok(true),
             "unsat" => Ok(false),
+            "unknown" | "timeout" => bail!("z3 が制限時間内に判定できませんでした"),
             other => bail!("z3 が判定できませんでした: {other}"),
         }
     }
@@ -135,7 +157,9 @@ impl Z3 {
 
 impl Drop for Z3 {
     fn drop(&mut self) {
-        let _ = self.send("(exit)");
+        if self.send("(exit)").is_err() || self.expired() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }

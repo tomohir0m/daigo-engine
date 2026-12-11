@@ -1,0 +1,5 @@
+# 終わらない外部コマンド（制限時間のテスト）
+module slow
+
+external status(id: str) @via("exec:sleep 30")
+rule r_up: up(X) when status(X)
