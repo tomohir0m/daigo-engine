@@ -47,7 +47,7 @@ fn kind_of(it: &Item) -> &'static str {
     }
 }
 
-fn strip_times(it: &Item) -> Item {
+pub fn strip_times(it: &Item) -> Item {
     let mut it = it.clone();
     let m = match &mut it {
         Item::Fact(f) => Some(&mut f.meta),

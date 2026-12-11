@@ -5,6 +5,7 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 
 - **IR とテキスト構文:** JSON の IR（Daigo IR）とテキスト構文（`.daigo`、`when ... unless ...`）。互いに変換できます。
 - **4 つの操作:** `infer`（演繹と証明木）、`abduce`（不足情報の逆算）、`diagnose`（MUS、MCS、成り立たない理由）、`audit`（監査）。
+- **Impact Diff:** `daigo diff` で、2 つの版のあいだで結論や制約違反が変わるものをすべて挙げます。
 - **知識の扱い:** 来歴、有効時間と記録時間（二軸時間）、権限の階梯と `sealed`、モジュールと名前空間、外部データの遅延取得。
 - **証跡:** Decision Receipt（署名つき）と、オフラインでの完全再生。
 
@@ -54,6 +55,35 @@ daigo run $K packs/iam_guard/queries.daigo        # ファイルの中の query 
 - `--json` を付けると、機械向けの JSON を出します。
 - `--receipt` を付けると、Receipt を発行します（`--sign 鍵` で署名つき）。
 - ゴールの述語名は、一意ならモジュール名を省略できます。
+
+### Impact Diff
+
+ルールや事実を変えたとき、どの判定がどう変わるかを、根拠つきで一覧にします。比べる版は次の 3 通りで選べます。
+
+```sh
+# ファイル: 位置引数は両方に共通。--new のモジュールが同じ名前のモジュールを置き換える
+daigo diff $K --new packs/iam_guard/changes/prod_guard_2_2.daigo --valid-at 2026-05-01
+
+# 有効日: 施行・失効の前後
+daigo diff $K --old-valid-at 2026-03-01 --new-valid-at 2026-05-01 --goal 'allow(R)'
+
+# ストアの記録時刻: 記録の前後
+daigo diff --db kb.db --old-known-at 2026-02-15T00:00:00Z --new-known-at 2026-03-02T00:00:00Z --valid-at 2026-05-01
+```
+
+- **比べる対象:** `--goal` を省略すると、ルールで導くすべての述語と、すべての制約違反を比べます。
+- **値の種類:** 結論は「成り立つ」「成り立たない」「回答しだい」の 3 つで比べます。回答しだいのものは、z3 で実際に起きうるものだけを残します。
+- **根拠:** 新たに成り立つものには新しい根拠を、成り立たなくなったものには以前の根拠を付けます。
+- **変わった文:** 追加・削除された文と、有効期間による施行・失効も挙げます。
+- **CI:** `--fail-on-change` を付けると、変化があるときに終了コード 1 を返します。
+
+例（パックの改定案 `changes/prod_guard_2_2.daigo`、本番の注文テーブルの読み取りを監査役に限る）:
+
+```text
+変化 2 件（変わらなかったもの 18 件）:
+  [成り立つ → 成り立たない] ops.prod_guard.allow("req2")
+  [成り立たない → 成り立つ] ops.prod_guard.deny("req2")
+```
 
 ### 外部コマンド（exec:）
 
@@ -203,8 +233,9 @@ query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500,
   - 構文の往復、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、51 件。
+- **エンドツーエンド:** `tests/run_tests.py`、58 件。
   - パックの全シナリオ
+  - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole
   - Receipt の再生、改ざん・別の鍵での再署名・署名なしの検出、二軸時間ストア、決定性、IR の往復、整形の冪等性
@@ -217,7 +248,7 @@ query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500,
 - **操作:** `action` プリミティブ、`plan` と `verify_plan`
 - **トランザクションと並行性:** `begin_tx` / `commit` / `rollback`、複数エージェントの並行制御
 - **インターフェース:** MCP、LSP、gRPC、HTTP の各サーバー
-- **開発ツール:** `daigo test`（期待値テスト）、`daigo diff`（Impact Diff）
+- **開発ツール:** `daigo test`（期待値テスト）
 - **データ連携:** 増分 Datalog（Differential Dataflow）、イベントストリーム、クエリをまたぐ TTL キャッシュ
 - **LLM 連携:** 自然言語から IR への翻訳と CEGIS（L3）
 - **運用:** マルチテナント、RBAC、PostgreSQL と RocksDB のストア

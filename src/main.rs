@@ -2,6 +2,7 @@ mod abduce;
 mod asp;
 mod audit;
 mod diagnose;
+mod diff;
 mod engine;
 mod ext;
 mod ir;
@@ -101,6 +102,34 @@ enum Cmd {
     },
     /// ファイル中の query 文を実行する
     Run(Common),
+    /// Impact Diff: 2 つの版で結論や制約違反が変わるものをすべて挙げる
+    ///
+    /// 位置引数のファイルは両方の版に共通です。--old / --new のモジュールは、同じ名前の共通モジュールを置き換えます。
+    /// --db のときは記録時刻（--old-known-at / --new-known-at）で版を選びます。
+    Diff {
+        /// 旧版だけのファイルまたはフォルダ
+        #[arg(long)]
+        old: Vec<PathBuf>,
+        /// 新版だけのファイルまたはフォルダ
+        #[arg(long)]
+        new: Vec<PathBuf>,
+        /// 比べるゴール（くり返し可。省略するとルールで導くすべての述語）
+        #[arg(long)]
+        goal: Vec<String>,
+        #[arg(long)]
+        old_known_at: Option<String>,
+        #[arg(long)]
+        new_known_at: Option<String>,
+        #[arg(long)]
+        old_valid_at: Option<String>,
+        #[arg(long)]
+        new_valid_at: Option<String>,
+        /// 変化があれば終了コード 1 にする（CI 用）
+        #[arg(long)]
+        fail_on_change: bool,
+        #[command(flatten)]
+        c: Common,
+    },
     /// Receipt を再生して検証する
     Replay {
         receipt: PathBuf,
@@ -214,6 +243,32 @@ fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
     }
 }
 
+/// One side of a diff: the store at a recording time, or the shared files with this side's modules on top.
+fn side_program(c: &Common, own: &[PathBuf], known: Option<&str>) -> Result<(Program, Option<String>)> {
+    if let Some(db) = &c.db {
+        if !own.is_empty() {
+            bail!("--db と --old / --new は一緒に使えません");
+        }
+        let (p, k) = store::Store::open(db)?.snapshot(known)?;
+        return Ok((p, Some(k)));
+    }
+    if known.is_some() {
+        bail!("記録時刻は --db と一緒に使ってください");
+    }
+    let mut prog = if c.paths.is_empty() { Program::default() } else { load_program(&c.paths)? };
+    if !own.is_empty() {
+        for m in load_program(own)?.modules {
+            prog.modules.retain(|x| x.name != m.name);
+            prog.modules.push(m);
+        }
+    }
+    if prog.modules.is_empty() {
+        bail!(".daigo ファイルかフォルダを指定してください");
+    }
+    prog.normalize();
+    Ok((prog, None))
+}
+
 fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     if let Some(f) = &c.answers_file {
@@ -319,6 +374,38 @@ fn real_main() -> Result<i32> {
         Cmd::Infer { goal, c } => run_op(&c, QueryOp::Infer, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
         Cmd::Abduce { goal, c } => run_op(&c, QueryOp::Abduce, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
         Cmd::Diagnose { goal, c } => run_op(&c, QueryOp::Diagnose, goal.as_deref(), &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Diff { old, new, goal, old_known_at, new_known_at, old_valid_at, new_valid_at, fail_on_change, c } => {
+            let (po, ko) = side_program(&c, &old, old_known_at.as_deref().or(c.known_at.as_deref()))?;
+            let (pn, kn) = side_program(&c, &new, new_known_at.as_deref().or(c.known_at.as_deref()))?;
+            let (kbo, kbn) = (kb::resolve(&po).map_err(|e| anyhow!("旧版: {e}"))?, kb::resolve(&pn).map_err(|e| anyhow!("新版: {e}"))?);
+            // answers apply to each side where the hole exists
+            let lenient = |kb: &kb::Kb| -> Result<BTreeMap<String, Value>> {
+                let mut c2 = c.clone();
+                c2.answers.retain(|a| a.split_once('=').map_or(true, |(k, v)| ops::parse_answer(kb, k.trim(), v.trim()).is_ok()));
+                answers_for(kb, &c2)
+            };
+            for a in &c.answers {
+                if let Some((k, v)) = a.split_once('=') {
+                    if ops::parse_answer(&kbo, k.trim(), v.trim()).is_err() {
+                        ops::parse_answer(&kbn, k.trim(), v.trim())?;
+                    }
+                }
+            }
+            let budget = Budget { timeout_ms: c.timeout_ms, max_nodes: c.max_nodes };
+            let exec = ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(c.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() };
+            let mut so = ops::Session::new(&kbo, lenient(&kbo)?, old_valid_at.as_deref().or(c.valid_at.as_deref()), None, budget.clone())?;
+            let mut sn = ops::Session::new(&kbn, lenient(&kbn)?, new_valid_at.as_deref().or(c.valid_at.as_deref()), None, budget)?;
+            so.ext.exec = exec.clone();
+            sn.ext.exec = exec;
+            let goals = |kb: &kb::Kb| -> Result<Vec<Atom>> { goal.iter().map(|g| syntax::parse_atom_text(g).and_then(|a| kb.qualify_goal(&a).or(Ok(a)))).collect() };
+            let out = diff::diff(&diff::Side { s: &so, prog: &po, known_at: ko }, &diff::Side { s: &sn, prog: &pn, known_at: kn }, &goals(&kbo)?, &goals(&kbn)?)?;
+            if c.json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "result": out }))?);
+            } else {
+                print!("{}", report::diff(&serde_json::to_value(&out)?));
+            }
+            return Ok(if fail_on_change && !out.changes.is_empty() { 1 } else { 0 });
+        }
         Cmd::Run(c) => {
             let (prog, known) = program_for(&c)?;
             let kb = kb::resolve(&prog)?;

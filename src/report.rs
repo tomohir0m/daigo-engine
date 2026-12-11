@@ -264,3 +264,78 @@ pub fn audit(r: &J) -> String {
     o.push_str(&format!("エラー {} 件、警告 {} 件\n", r.get("errors").and_then(|x| x.as_u64()).unwrap_or(0), r.get("warnings").and_then(|x| x.as_u64()).unwrap_or(0)));
     o
 }
+
+pub fn diff(r: &J) -> String {
+    let mut o = String::new();
+    let side = |k: &str| -> String {
+        let v = &r[k];
+        let mut t = format!("有効時点 {}", s(v, "valid_at"));
+        if !s(v, "known_at").is_empty() {
+            t.push_str(&format!("、記録時刻 {}", s(v, "known_at")));
+        }
+        t
+    };
+    o.push_str(&format!("Impact Diff\n  旧: {}\n  新: {}\n", side("old"), side("new")));
+    let added = strs(&r["statements"], "added");
+    let removed = strs(&r["statements"], "removed");
+    if !added.is_empty() || !removed.is_empty() {
+        o.push_str(&format!("\n変わった文（追加 {}、削除 {}）:\n", added.len(), removed.len()));
+        for x in &removed {
+            o.push_str(&format!("  - {}\n", x.replace('\n', "\n    ")));
+        }
+        for x in &added {
+            o.push_str(&format!("  + {}\n", x.replace('\n', "\n    ")));
+        }
+    }
+    let now = strs(&r["time"], "now_effective");
+    let gone = strs(&r["time"], "no_longer_effective");
+    if !now.is_empty() || !gone.is_empty() {
+        o.push_str("\n有効期間による違い:\n");
+        for x in &now {
+            o.push_str(&format!("  施行 {x}\n"));
+        }
+        for x in &gone {
+            o.push_str(&format!("  失効 {x}\n"));
+        }
+    }
+    let conc = |t: &str| match t {
+        "true" => "成り立つ",
+        "false" => "成り立たない",
+        "some_models" => "一部の安定モデル",
+        _ => "回答しだい",
+    };
+    let viol = |t: &str| match t {
+        "true" => "違反",
+        "false" => "違反なし",
+        "some_models" => "一部の安定モデルで違反",
+        _ => "回答しだいで違反",
+    };
+    let changes = arr(r, "changes");
+    if changes.is_empty() {
+        o.push_str(&format!("\n結論と制約違反に変化はありません（{} 件を比較）\n", r["unchanged"].as_u64().unwrap_or(0)));
+    } else {
+        o.push_str(&format!("\n変化 {} 件（変わらなかったもの {} 件）:\n", changes.len(), r["unchanged"].as_u64().unwrap_or(0)));
+        for c in changes {
+            let is_v = s(c, "kind") == "violation";
+            let label = |t: &str| if is_v { viol(t) } else { conc(t) };
+            let kind = if is_v { if c["hard"].as_bool() == Some(true) { "[絶対制約] " } else { "[優先制約] " } } else { "" };
+            o.push_str(&format!("  [{} → {}] {kind}{}\n", label(s(c, "old")), label(s(c, "new")), s(c, "instance")));
+            if let Some(p) = c.get("proof_new") {
+                o.push_str("    新しい根拠:\n");
+                proof(p, 3, &mut o);
+            }
+            if let Some(p) = c.get("proof_old") {
+                o.push_str("    以前の根拠:\n");
+                proof(p, 3, &mut o);
+            }
+        }
+    }
+    let holes = strs(r, "unanswered_holes");
+    if !holes.is_empty() {
+        o.push_str(&format!("未回答の hole: {}\n", holes.join(", ")));
+    }
+    if !s(r, "partial_reason").is_empty() {
+        o.push_str(&format!("途中で打ち切りました: {}\n", s(r, "partial_reason")));
+    }
+    o
+}

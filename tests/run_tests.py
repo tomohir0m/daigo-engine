@@ -105,6 +105,22 @@ r = j("diagnose", "--goal", 'allow("req5")', K, *V)
 why = r["goal"]["why_not"]
 check("diagnose why-not: carol の役割は有効期間外と説明", r["goal"]["holds"] == "false" and any("有効期間外" in w["reason"] for w in why), why)
 
+# ---------------------------------------------------------------- impact diff
+NEW = "packs/iam_guard/changes/prod_guard_2_2.daigo"
+r = j("diff", K, "--new", NEW, *V)
+ch = {(c["instance"], c["old"], c["new"]) for c in r["changes"]}
+check("diff: 改定で req2 の許可が禁止に変わる", ch == {('ops.prod_guard.allow("req2")', "true", "false"), ('ops.prod_guard.deny("req2")', "false", "true")}, ch)
+by = {c["instance"]: c for c in r["changes"]}
+check("diff: 新しい根拠と以前の根拠を付ける", "ops.prod_guard.r_pii_read" in proof_ids(by['ops.prod_guard.deny("req2")']["proof_new"], set()) and "ops.prod_guard.r_allow" in proof_ids(by['ops.prod_guard.allow("req2")']["proof_old"], set()), by)
+check("diff: 追加された文を挙げる", any("r_pii_read" in x for x in r["statements"]["added"]) and len(r["statements"]["removed"]) == 1, r["statements"])
+p = run("diff", K, "--new", NEW, *V, "--fail-on-change", ok_codes=(1,))
+q = run("diff", K, *V, "--fail-on-change")
+check("diff: --fail-on-change は変化があるときだけ終了コード 1", p.returncode == 1 and q.returncode == 0)
+r = j("diff", K, "--old-valid-at", "2026-03-01", "--new-valid-at", "2026-05-01", "--goal", "allow(R)")
+ch = {(c["instance"], c["old"], c["new"]) for c in r["changes"] if c["kind"] == "conclusion"}
+check("diff 有効日: carol の役割の失効で req5 が不成立に", ch == {('ops.prod_guard.allow("req5")', "unknown", "false")}, ch)
+check("diff 有効日: 施行と失効を挙げる", r["time"] == {"now_effective": ["ops.prod_guard.r_small_change"], "no_longer_effective": ['fact:sec.core.role("carol", "operator")']}, r["time"])
+
 # ---------------------------------------------------------------- engine features
 r = j("infer", "win(X)", "tests/fixtures/game")
 truth = {x["instance"]: x["truth"] for x in r["rows"]}
@@ -194,6 +210,9 @@ try:
     again = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-04-02T00:00:00Z", *V)["holds"]
     past = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-03-15T00:00:00Z", *V)["holds"]
     check("二軸時間: 撤回後は禁止に戻り、過去の時点は変わらない", again == "true" and past == "false", (again, past))
+    r = j("diff", "--db", db, "--old-known-at", "2026-02-15T00:00:00Z", "--new-known-at", "2026-03-02T00:00:00Z", *V, "--goal", "deny(R)")
+    ch = [(c["instance"], c["old"], c["new"]) for c in r["changes"] if c["kind"] == "conclusion"]
+    check("diff 記録時刻: 解除の記録で req3 の禁止が外れる", ch == [('ops.prod_guard.deny("req3")', "true", "false")] and any("legal_hold_release" in x for x in r["statements"]["added"]), (ch, r["statements"]))
     p = subprocess.run([D, "store", "assert", db, "--module", "data.ctx", 'fact ops.legal_hold_release("x")', "--at", "2026-01-01T00:00:00Z"], capture_output=True, text=True)
     check("二軸時間: 過去の時刻での記録は拒否", p.returncode != 0, p.stderr)
 
