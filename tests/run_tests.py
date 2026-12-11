@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-D = os.environ.get("DAIGO", "/root/daigo-target/release/daigo")
+D = os.environ.get("DAIGO") or os.path.join(os.environ.get("CARGO_TARGET_DIR", "target"), "release", "daigo")
 K = "packs/iam_guard/kb"
 S = "packs/iam_guard/scenarios"
 V = ["--valid-at", "2026-05-01"]

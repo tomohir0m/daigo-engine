@@ -1,25 +1,11 @@
-# 旧エンジン
-.old/
-
-# トークン
-.secrets/
-*~
-*.un~
-
-# WSL ディストリビューションのディスク
-.wsl/
-
-# ライセンス付きデータ・生データ
-data/raw/
-data/timetable/
-*.qlf
-
-__pycache__/
-*.pyc
-
 # ビルド成果物・実行時の状態（スナップショット、Receipt、ストア）
 target/
 .daigo/
 *.db
+
+# 署名鍵
 *.hex
 *.pub
+
+__pycache__/
+*.pyc

@@ -1,8 +1,7 @@
 #!/bin/sh
-# 単体テストとエンドツーエンドテスト
+# 単体テストとエンドツーエンドテスト（引数は cargo に渡す）
 set -e
-export PATH=/root/.cargo/bin:$PATH
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/root/daigo-target}
 cd "$(dirname "$0")/.."
+cargo build --release "$@"
 cargo test --release "$@"
-DAIGO=$CARGO_TARGET_DIR/release/daigo python3 tests/run_tests.py
+DAIGO=${CARGO_TARGET_DIR:-target}/release/daigo python3 tests/run_tests.py
