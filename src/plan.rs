@@ -12,8 +12,9 @@ use anyhow::{bail, Result};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use schemars::JsonSchema;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct ViolOut {
     pub instance: String,
     pub constraint: String,
@@ -23,7 +24,7 @@ pub struct ViolOut {
     pub proof: Option<ProofNode>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct StepOut {
     pub step: usize,
     pub call: String,
@@ -42,7 +43,7 @@ pub struct StepOut {
     pub resolved_violations: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct GoalOut {
     pub goal: String,
     pub holds: String,
@@ -52,7 +53,7 @@ pub struct GoalOut {
     pub why_not: Vec<Attempt>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct VerifyOut {
     pub status: String,
     /// ok / ng / unknown
@@ -72,7 +73,7 @@ pub struct VerifyOut {
     pub partial_reason: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct PlanOut {
     pub status: String,
     pub goal: String,

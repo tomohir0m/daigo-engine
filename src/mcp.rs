@@ -61,7 +61,7 @@ fn tools() -> J {
 
 fn describe(c: &Common) -> Result<J> {
     let (prog, _) = crate::program_for(c)?;
-    let kb = crate::kb::resolve(&prog)?;
+    let kb = crate::resolve(&prog)?;
     let preds: Vec<J> = kb
         .sigs
         .iter()
@@ -128,7 +128,7 @@ fn call_tool(base: &Common, name: &str, args: &J) -> Result<(String, J)> {
     let budget = Budget { max_steps: args.get("max_steps").and_then(|v| v.as_u64()).map(|v| v.clamp(1, 20)), ..Default::default() };
     let (result, rcpt) = run_query(&c, op, goal.as_deref(), &steps, &AsOf::default(), &budget, None)?;
     let mut text = report_text(op, &result);
-    let mut structured = json!({ "op": op.name(), "result": result });
+    let mut structured = crate::contract::envelope(op.name(), Some(op.name()), result);
     if let Some((r, _)) = rcpt {
         text.push_str(&format!("証跡: {}\n", r.receipt_id));
         structured["receipt_id"] = json!(r.receipt_id);
@@ -163,7 +163,10 @@ fn handle(c: &Common, msg: &J) -> Option<J> {
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match call_tool(c, name, &args) {
                 Ok((text, structured)) => json!({ "content": [{ "type": "text", "text": text }], "structuredContent": structured, "isError": false }),
-                Err(e) => json!({ "content": [{ "type": "text", "text": format!("エラー: {e}") }], "isError": true }),
+                Err(e) => {
+                    let (code, msg) = crate::contract::classify(&e);
+                    json!({ "content": [{ "type": "text", "text": format!("エラー: {msg}") }], "structuredContent": crate::contract::error_json(code, &msg), "isError": true })
+                }
             }
         }
         _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: {method}") } })),
@@ -173,7 +176,7 @@ fn handle(c: &Common, msg: &J) -> Option<J> {
 
 pub fn serve(c: &Common) -> Result<()> {
     // fail early if the knowledge base does not load
-    crate::kb::resolve(&crate::program_for(c)?.0)?;
+    crate::resolve(&crate::program_for(c)?.0)?;
     eprintln!("daigo MCP サーバー: 標準入出力で待ち受けます");
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();

@@ -1,5 +1,6 @@
 """End-to-end tests for the daigo CLI. Run from the repository root: python3 tests/run_tests.py"""
 
+import glob
 import json
 import os
 import shutil
@@ -14,16 +15,55 @@ S = "packs/iam_guard/scenarios"
 V = ["--valid-at", "2026-05-01"]
 results = []
 
+# every --json output is checked against the published schema it names
+try:
+    from jsonschema import Draft202012Validator
+    SCHEMAS = {os.path.basename(f)[: -len(".schema.json")]: Draft202012Validator(json.load(open(f, encoding="utf-8"))) for f in glob.glob("schemas/*.schema.json")}
+except ImportError:
+    SCHEMAS = None
+schema_checked, schema_errors = [0], []
+
+
+def validate(doc, args):
+    if SCHEMAS is None or not isinstance(doc, dict):
+        return
+    if args and args[0] == "parse":
+        name = "ir"
+    elif "schema" in doc:
+        name = doc["schema"].removeprefix("daigo.").rsplit("/", 1)[0]
+    else:
+        schema_errors.append((args, "schema の欄がありません"))
+        return
+    v = SCHEMAS.get(name)
+    if v is None:
+        schema_errors.append((args, f"スキーマ {name} がありません"))
+        return
+    errs = sorted(v.iter_errors(doc), key=lambda e: list(e.path))
+    schema_checked[0] += 1
+    if errs:
+        schema_errors.append((args, f"{name}: {list(errs[0].path)} {errs[0].message[:200]}"))
+    if name == "run":
+        for x in doc["result"]["results"]:
+            validate(x, args[1:])
+
 
 def run(*args, ok_codes=(0,)):
     p = subprocess.run([D, *args], capture_output=True, text=True)
     if p.returncode not in ok_codes:
         raise AssertionError(f"exit {p.returncode}: {' '.join(args)}\n{p.stderr}")
+    if "--json" in args or (args and args[0] == "parse"):
+        try:
+            doc = json.loads(p.stdout)
+        except ValueError:
+            doc = None
+            schema_errors.append((args, "JSON として読めません"))
+        validate(doc, list(args))
     return p
 
 
 def j(*args):
-    return json.loads(run(*args, "--json").stdout)["result"]
+    """The result of a command; exit codes 1 (NG) and 4 (undecided) are verdicts, not failures."""
+    return json.loads(run(*args, "--json", ok_codes=(0, 1, 4)).stdout)["result"]
 
 
 def check(name, cond, detail=""):
@@ -166,7 +206,11 @@ res = by_id[3]["result"]
 check("MCP: verify_plan は NG と反例を返す", not res["isError"] and res["structuredContent"]["result"]["verdict"] == "ng" and "NG" in res["content"][0]["text"], res)
 res = by_id[4]["result"]
 check("MCP: answers で hole に回答できる", res["structuredContent"]["result"]["holds"] == "true", res["structuredContent"]["result"]["holds"])
-check("MCP: 誤ったゴールは isError で返す", by_id[5]["result"]["isError"], by_id[5])
+check("MCP: 誤ったゴールは isError で返す", by_id[5]["result"]["isError"] and by_id[5]["result"]["structuredContent"]["error"]["code"] == "invalid_goal", by_id[5])
+check("MCP: structuredContent は CLI と同じ版つきの形", by_id[3]["result"]["structuredContent"]["schema"] == "daigo.verify_plan/1", by_id[3]["result"]["structuredContent"].keys())
+for i in (3, 4, 6):
+    if "schema" in by_id[i]["result"]["structuredContent"]:
+        validate(by_id[i]["result"]["structuredContent"], ["mcp"])
 acts = [a["action"] for a in by_id[6]["result"]["structuredContent"]["actions"]]
 check("MCP: describe で行動を一覧できる", "ops.runbook.grant_role" in acts and len(acts) == 5, acts)
 check("MCP: 知らないメソッドと壊れた入力はエラー", by_id[7]["error"]["code"] == -32601 and by_id[None]["error"]["code"] == -32700, (by_id[7], by_id[None]))
@@ -176,7 +220,8 @@ LLM = ["--llm", "exec:python3 " + os.path.abspath("tests/fixtures/llm/fake_llm.p
 
 
 def ask(text, *extra):
-    return j("ask", text, K, *LLM, *extra)
+    # a failed translation exits 3 but still prints the ask result
+    return json.loads(run("ask", text, K, *LLM, *extra, "--json", ok_codes=(0, 1, 3, 4)).stdout)["result"]
 
 
 r = ask("[cegis] req6: bob が prod の orders に write したい。変更は 50 行")
@@ -224,7 +269,7 @@ with tempfile.TemporaryDirectory() as td:
     out = json.loads(run("ask", "[ja] 依頼 req6: bob が本番の注文テーブルを書き換えたい。50 行", K, *LLM, "--save-input", saved, "--receipt", "--state", td, "--json").stdout)
     text = open(saved, encoding="utf-8").read()
     check("L3: 翻訳したモジュールを保存できる", "module l3.input" in text and "assume in1: ops.prod_guard.request" in text and run("fmt", saved).returncode == 0, text)
-    rep = json.loads(run("replay", out["receipt_path"], "--state", td, "--json").stdout)
+    rep = json.loads(run("replay", out["receipt_path"], "--state", td, "--json").stdout)["result"]
     check("L3: Receipt は LLM なしで再生が一致", rep["ok"] and rep["result_match"] and rep["proof_match"], rep)
 p = run("ask", "[cegis] x", K, "--llm", "exec:python3 tests/fixtures/llm/fake_llm.py", ok_codes=(2,))
 check("L3: exec: の LLM は --allow-exec がないと動かない", "--allow-exec" in p.stderr, p.stderr)
@@ -261,7 +306,7 @@ r = j("infer", "over(T)", "tests/fixtures/ext", "--allow-exec")
 ext = proof_by(r["rows"][0]["proof"], "external", []) if r["rows"] else []
 check("exec 外部取得: 超過は t2 だけ", [x["instance"] for x in r["rows"]] == ['q.over("t2")'] and ext and ext[0]["via"].startswith("exec:"), r["rows"])
 t0 = time.time()
-p = run("infer", "up(X)", "tests/fixtures/slow", "--allow-exec", "--exec-timeout-ms", "300", ok_codes=(2,))
+p = run("infer", "up(X)", "tests/fixtures/slow", "--allow-exec", "--exec-timeout-ms", "300", ok_codes=(3,))
 dt = time.time() - t0
 check(f"exec: 制限時間で止める（{dt:.2f} 秒）", dt < 2 and "ms で終わりませんでした" in p.stderr, p.stderr)
 
@@ -285,24 +330,24 @@ try:
     pub = key + ".pub"
     out = json.loads(run("abduce", 'allow("req4")', K, *V, "--sign", key, "--state", st, "--json").stdout)
     rp = out["receipt_path"]
-    rep = json.loads(run("replay", rp, "--state", st, "--json", "--pubkey", pub).stdout)
+    rep = json.loads(run("replay", rp, "--state", st, "--json", "--pubkey", pub).stdout)["result"]
     check("Receipt: 信頼済みの鍵で署名・再生が一致", rep["ok"] and rep["signature"] == "valid" and rep["result_match"] and rep["proof_match"], rep)
-    rep = json.loads(run("replay", rp, "--state", st, "--json").stdout)
+    rep = json.loads(run("replay", rp, "--state", st, "--json").stdout)["result"]
     check("Receipt: 鍵を指定しないと「未確認の鍵」", rep["ok"] and rep["signature"] == "untrusted", rep)
     rc = json.load(open(rp))
     rc["result"]["decision"] = "holds"
     bad = os.path.join(tmp, "bad.json")
     json.dump(rc, open(bad, "w"))
-    rep = json.loads(run("replay", bad, "--state", st, "--json", ok_codes=(1,)).stdout)
+    rep = json.loads(run("replay", bad, "--state", st, "--json", ok_codes=(1,)).stdout)["result"]
     check("Receipt: 書き換えると署名が無効", not rep["ok"] and rep["signature"] == "invalid", rep)
     # an attacker re-signs a forged receipt with their own key
     evil = os.path.join(tmp, "evil.hex")
     run("keygen", evil)
     out2 = json.loads(run("abduce", 'allow("req1")', K, *V, "--sign", evil, "--state", st, "--json").stdout)
-    rep = json.loads(run("replay", out2["receipt_path"], "--state", st, "--json", "--pubkey", pub, ok_codes=(1,)).stdout)
+    rep = json.loads(run("replay", out2["receipt_path"], "--state", st, "--json", "--pubkey", pub, ok_codes=(1,)).stdout)["result"]
     check("Receipt: 別の鍵で署名し直したものは信頼しない", not rep["ok"] and rep["signature"] == "untrusted", rep)
     out3 = json.loads(run("infer", 'deny("req1")', K, *V, "--receipt", "--state", st, "--json").stdout)
-    rep = json.loads(run("replay", out3["receipt_path"], "--state", st, "--json", "--require-signed", ok_codes=(1,)).stdout)
+    rep = json.loads(run("replay", out3["receipt_path"], "--state", st, "--json", "--require-signed", ok_codes=(1,)).stdout)["result"]
     check("Receipt: --require-signed で署名なしを拒否", not rep["ok"] and rep["signature"] == "unsigned", rep)
 
     db = os.path.join(tmp, "kb.db")
@@ -312,7 +357,7 @@ try:
     before = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-02-15T00:00:00Z", *V)["holds"]
     after = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-03-02T00:00:00Z", *V)["holds"]
     check("二軸時間: 解除の記録前は禁止、記録後は禁止でない", before == "true" and after == "false", (before, after))
-    rows = json.loads(run("store", "log", db, "--json").stdout)
+    rows = json.loads(run("store", "log", db, "--json").stdout)["result"]
     rid = [x["id"] for x in rows if "legal_hold_release" in x["text"] and x["kind"] == "fact"][0]
     run("store", "retract", db, str(rid), "--at", "2026-04-01T00:00:00Z")
     again = j("infer", 'deny("req3")', "--db", db, "--known-at", "2026-04-02T00:00:00Z", *V)["holds"]
@@ -325,7 +370,7 @@ try:
     check("二軸時間: 過去の時刻での記録は拒否", p.returncode != 0, p.stderr)
 
     out = json.loads(run("verify-plan", K, *V, "--step", 'enable_mfa("bob")', "--step", 'grant_role("bob", "admin")', "--receipt", "--state", st, "--json").stdout)
-    rep = json.loads(run("replay", out["receipt_path"], "--state", st, "--json").stdout)
+    rep = json.loads(run("replay", out["receipt_path"], "--state", st, "--json").stdout)["result"]
     check("Receipt: verify_plan も再生が一致", rep["ok"] and rep["result_match"] and rep["proof_match"] and rep["result"]["decision"] == "ok", rep)
     a1 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
     a2 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
@@ -365,6 +410,90 @@ try:
     check("予算: 上限に達すると partial で返す", r["status"] == "partial" and r.get("partial_reason"), r.get("status"))
 finally:
     shutil.rmtree(tmp)
+
+# ---------------------------------------------------------------- public contract
+with tempfile.TemporaryDirectory() as td:
+    run("schema", "--out", td)
+    gen = {f: open(os.path.join(td, f), encoding="utf-8").read() for f in sorted(os.listdir(td))}
+    pub = {os.path.basename(f): open(f, encoding="utf-8").read() for f in sorted(glob.glob("schemas/*.schema.json"))}
+    check("契約: schemas/ は実装から生成したものと一致（変えたら版を上げて再生成）", gen == pub, sorted(set(gen) ^ set(pub)) or [k for k in gen if gen[k] != pub.get(k)])
+
+
+def code_of(*args, expect):
+    p = run(*args, "--json", ok_codes=(expect,))
+    return json.loads(p.stdout)["error"]["code"]
+
+
+with tempfile.TemporaryDirectory() as td:
+    bad = os.path.join(td, "bad.daigo")
+    with open(bad, "w", encoding="utf-8") as f:
+        f.write("module m\nrule r [authority: team_rule]: p(X) when\n")
+    check("契約: 構文の誤りは syntax_error / 終了コード 2", code_of("audit", bad, expect=2) == "syntax_error")
+    with open(bad, "w", encoding="utf-8") as f:
+        f.write("module m\nimport nosuch.mod as n\n")
+    check("契約: 知識ベースの誤りは invalid_kb / 2", code_of("audit", bad, expect=2) == "invalid_kb")
+    check("契約: ゴールの誤りは invalid_goal / 2", code_of("infer", "nope(X)", K, expect=2) == "invalid_goal")
+    check("契約: 回答の誤りは invalid_answer / 2", code_of("abduce", 'allow("req4")', K, "-a", "change_rows=many", expect=2) == "invalid_answer")
+    check("契約: 引数の誤りは usage / 2", code_of("infer", "--bogus", expect=2) == "usage")
+    check("契約: exec の拒否は exec_denied / 2", code_of("infer", "over(T)", "tests/fixtures/ext", expect=2) == "exec_denied")
+    check("契約: 外部コマンドの時間切れは external_error / 3", code_of("infer", "up(X)", "tests/fixtures/slow", "--allow-exec", "--exec-timeout-ms", "300", expect=3) == "external_error")
+    ir = json.loads(run("parse", "packs/iam_guard/kb/sec_core.daigo").stdout)
+    check("契約: IR のモジュールは ir_version を持つ", all(m["ir_version"] == 1 for m in ir["modules"]), ir["modules"][0].keys())
+    ir["modules"][0]["ir_version"] = 99
+    newer = os.path.join(td, "newer.json")
+    with open(newer, "w", encoding="utf-8") as f:
+        json.dump(ir, f)
+    p = run("unparse", newer, ok_codes=(2,))
+    check("契約: 新しい版の IR は unsupported_version / 2", "unsupported_version" in p.stderr, p.stderr)
+    out = json.loads(run("infer", 'deny("req1")', K, *V, "--receipt", "--state", td, "--json").stdout)
+    check("契約: Receipt は receipt_version を持つ", out["receipt"]["receipt_version"] == 1, out["receipt"].keys())
+    rc = json.load(open(out["receipt_path"], encoding="utf-8"))
+    rc["receipt_version"] = 99
+    with open(out["receipt_path"], "w", encoding="utf-8") as f:
+        json.dump(rc, f)
+    check("契約: 新しい版の Receipt は unsupported_version / 2", code_of("replay", out["receipt_path"], "--state", td, expect=2) == "unsupported_version")
+
+exits = {
+    "verify_plan NG → 1": (["verify-plan", K, *V, "--step", 'grant_role("bob", "admin")'], 1),
+    "verify_plan 回答しだい → 4": (["verify-plan", K, *V, "--step", 'execute("req4")'], 4),
+    "verify_plan 未確認の仮定に依存 → 4": (["verify-plan", K, *V, "--step", 'execute("req4")', "-a", "change_rows=50"], 4),
+    "verify_plan OK → 0": (["verify-plan", K, *V, "--step", 'enable_mfa("bob")'], 0),
+    "audit のエラー → 1": (["audit", K, f"{S}/override", *V], 1),
+    "infer が不成立でも → 0": (["infer", 'allow("req1")', K, *V], 0),
+}
+for name, (args, code) in exits.items():
+    p = subprocess.run([D, *args], capture_output=True, text=True)
+    check(f"契約: 終了コード {name}", p.returncode == code, (p.returncode, p.stderr[-200:]))
+
+# snapshots: the JSON of these commands must not change unless the schema version changes
+SNAP = "tests/snapshots"
+snaps = {
+    "infer": ["infer", 'deny("req1")', K, *V],
+    "abduce": ["abduce", 'allow("req4")', K, *V],
+    "diagnose": ["diagnose", K, f"{S}/conflict", *V],
+    "audit": ["audit", K, *V],
+    "verify_plan": ["verify-plan", K, *V, "--step", 'grant_role("bob", "admin")'],
+    "plan": ["plan", 'sec.admin("bob")', K, *V],
+    "diff": ["diff", K, "--new", NEW, *V],
+    "run": ["run", K, "packs/iam_guard/queries.daigo", *V],
+    "error": ["infer", "nope(X)", K],
+}
+os.makedirs(SNAP, exist_ok=True)
+for name, args in snaps.items():
+    p = subprocess.run([D, *args, "--json"], capture_output=True, text=True)
+    got = json.loads(p.stdout)
+    path = os.path.join(SNAP, f"{name}.json")
+    if os.environ.get("UPDATE_SNAPSHOTS") or not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(got, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    want = json.load(open(path, encoding="utf-8"))
+    check(f"契約: スナップショット {name} が一致", got == want, f"UPDATE_SNAPSHOTS=1 で更新できます（{path}）")
+    validate(got, args)
+
+if SCHEMAS is None:
+    check("契約: jsonschema（Python）があること", False, "pip install jsonschema")
+else:
+    check(f"契約: --json の出力 {schema_checked[0]} 件がすべてスキーマに合う", not schema_errors, schema_errors[:5])
 
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} 件成功")

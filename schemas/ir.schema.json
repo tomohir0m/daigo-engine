@@ -1,0 +1,1123 @@
+{
+  "$defs": {
+    "Action": {
+      "description": "State transition: when `pre` holds (and no `unless` clause does), remove `del` and add `add`.\nEvery variable of `add` / `del` must be a parameter; every parameter must appear in `pre`.",
+      "properties": {
+        "add": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Atom"
+          },
+          "type": "array"
+        },
+        "authority": {
+          "description": "authority of the facts the action adds (default team_rule): an action cannot assert\nsomething with more authority than it has, so it cannot override sealed rules",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cost": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "del": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Atom"
+          },
+          "type": "array"
+        },
+        "meta": {
+          "$ref": "#/$defs/Meta"
+        },
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pre": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Lit"
+          },
+          "type": "array"
+        },
+        "unless": {
+          "default": [],
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Lit"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ArithOp": {
+      "enum": [
+        "add",
+        "sub",
+        "mul"
+      ],
+      "type": "string"
+    },
+    "AsOf": {
+      "properties": {
+        "known": {
+          "description": "transaction time (RFC 3339)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid": {
+          "description": "valid time (date)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Assume": {
+      "properties": {
+        "atom": {
+          "$ref": "#/$defs/Atom"
+        },
+        "by": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "meta": {
+          "$ref": "#/$defs/Meta"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "atom",
+        "confirmed",
+        "by"
+      ],
+      "type": "object"
+    },
+    "Atom": {
+      "properties": {
+        "args": {
+          "items": {
+            "$ref": "#/$defs/Term"
+          },
+          "type": "array"
+        },
+        "pred": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pred",
+        "args"
+      ],
+      "type": "object"
+    },
+    "Bridge": {
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/Atom"
+        },
+        "right": {
+          "$ref": "#/$defs/Atom"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "Budget": {
+      "properties": {
+        "max_nodes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_steps": {
+          "description": "plan: longest action sequence to try",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Check": {
+      "oneOf": [
+        {
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/$defs/Lit"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "const": "forbid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "atom": {
+              "$ref": "#/$defs/Atom"
+            },
+            "for_each": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Lit"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "const": "require",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "atom"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CmpOp": {
+      "enum": [
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge"
+      ],
+      "type": "string"
+    },
+    "Constraint": {
+      "properties": {
+        "authority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check": {
+          "$ref": "#/$defs/Check"
+        },
+        "hard": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/Meta"
+        },
+        "priority": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "weight": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "hard",
+        "check"
+      ],
+      "type": "object"
+    },
+    "ExternalDecl": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "$ref": "#/$defs/Param"
+          },
+          "type": "array"
+        },
+        "ttl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "via": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "params",
+        "via"
+      ],
+      "type": "object"
+    },
+    "Fact": {
+      "properties": {
+        "atom": {
+          "$ref": "#/$defs/Atom"
+        },
+        "authority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "meta": {
+          "$ref": "#/$defs/Meta"
+        }
+      },
+      "required": [
+        "atom"
+      ],
+      "type": "object"
+    },
+    "HoleDecl": {
+      "properties": {
+        "ask": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cost": {
+          "default": 1,
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "resolver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ty": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
+    },
+    "Import": {
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "module",
+        "alias"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TypeDecl",
+          "properties": {
+            "item": {
+              "const": "type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PredDecl",
+          "properties": {
+            "item": {
+              "const": "pred",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ExternalDecl",
+          "properties": {
+            "item": {
+              "const": "external",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Fact",
+          "properties": {
+            "item": {
+              "const": "fact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Rule",
+          "properties": {
+            "item": {
+              "const": "rule",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Constraint",
+          "properties": {
+            "item": {
+              "const": "constraint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Assume",
+          "properties": {
+            "item": {
+              "const": "assume",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/HoleDecl",
+          "properties": {
+            "item": {
+              "const": "hole",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Bridge",
+          "properties": {
+            "item": {
+              "const": "bridge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Action",
+          "properties": {
+            "item": {
+              "const": "action",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Query",
+          "properties": {
+            "item": {
+              "const": "query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Lit": {
+      "oneOf": [
+        {
+          "properties": {
+            "atom": {
+              "$ref": "#/$defs/Atom"
+            },
+            "t": {
+              "const": "atom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "atom"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "l": {
+              "$ref": "#/$defs/Term"
+            },
+            "op": {
+              "$ref": "#/$defs/CmpOp"
+            },
+            "r": {
+              "$ref": "#/$defs/Term"
+            },
+            "t": {
+              "const": "cmp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "op",
+            "l",
+            "r"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Meta": {
+      "description": "Provenance and time attached to facts, rules, constraints and assumptions.",
+      "properties": {
+        "recorded_at": {
+          "description": "Set by the store, never written in source text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retracted_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "src": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Validity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Module": {
+      "properties": {
+        "authorities": {
+          "default": [],
+          "description": "Authority order, lowest first. Empty means the default order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exports": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "imports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Import"
+          },
+          "type": "array"
+        },
+        "ir_version": {
+          "default": 1,
+          "description": "IR format version (written by this engine: `IR_VERSION`)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Param": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
+    },
+    "PredDecl": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "$ref": "#/$defs/Param"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "params"
+      ],
+      "type": "object"
+    },
+    "Query": {
+      "properties": {
+        "as_of": {
+          "$ref": "#/$defs/AsOf"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "op": {
+          "$ref": "#/$defs/QueryOp"
+        },
+        "steps": {
+          "description": "verify_plan: the proposed action calls",
+          "items": {
+            "$ref": "#/$defs/Atom"
+          },
+          "type": "array"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Atom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    "QueryOp": {
+      "enum": [
+        "audit",
+        "infer",
+        "abduce",
+        "diagnose",
+        "plan",
+        "verify_plan"
+      ],
+      "type": "string"
+    },
+    "Rule": {
+      "properties": {
+        "authority": {
+          "type": "string"
+        },
+        "head": {
+          "$ref": "#/$defs/Atom"
+        },
+        "id": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/Meta"
+        },
+        "priority": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "sealed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "unless": {
+          "default": [],
+          "description": "Each entry is one `unless` clause: the rule is blocked when the whole conjunction holds.",
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Lit"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "when": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Lit"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "authority",
+        "head"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "properties": {
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id"
+      ],
+      "type": "object"
+    },
+    "Term": {
+      "oneOf": [
+        {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "t": {
+              "const": "var",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "t": {
+              "const": "hole",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "t": {
+              "const": "const",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "t",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "l": {
+              "$ref": "#/$defs/Term"
+            },
+            "op": {
+              "$ref": "#/$defs/ArithOp"
+            },
+            "r": {
+              "$ref": "#/$defs/Term"
+            },
+            "t": {
+              "const": "arith",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "op",
+            "l",
+            "r"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TypeDecl": {
+      "properties": {
+        "def": {
+          "$ref": "#/$defs/TypeKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "def"
+      ],
+      "type": "object"
+    },
+    "TypeKind": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "str",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "int",
+              "type": "string"
+            },
+            "max": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "money",
+              "type": "string"
+            },
+            "max": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Validity": {
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "int": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "int"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "str": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "str"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bool": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "bool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "ISO date `YYYY-MM-DD`",
+          "properties": {
+            "date": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "date"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$id": "ir.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A whole knowledge base: modules sorted by name.",
+  "properties": {
+    "modules": {
+      "items": {
+        "$ref": "#/$defs/Module"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "modules"
+  ],
+  "title": "Program",
+  "type": "object"
+}

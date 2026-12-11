@@ -1,0 +1,171 @@
+{
+  "op": "diagnose",
+  "result": {
+    "conflicts": [
+      {
+        "constraint": "sec.core.c_admin_mfa",
+        "mus": [
+          {
+            "authority": "fact",
+            "id": "fact:sec.core.role(\"erin\", \"admin\")",
+            "kind": "fact",
+            "relaxable": true,
+            "src": {
+              "location": "roles#77",
+              "source_id": "hr_db"
+            },
+            "text": "sec.core.role(\"erin\", \"admin\")"
+          },
+          {
+            "authority": "corporate_policy",
+            "id": "sec.core.r_admin",
+            "kind": "rule",
+            "relaxable": true,
+            "src": {
+              "location": "L8",
+              "source_id": "iam_policy.md"
+            },
+            "text": "sec.core.r_admin（sec.core.admin(U)）"
+          }
+        ],
+        "proof": {
+          "atom": "違反 sec.core.c_admin_mfa(\"erin\")",
+          "by": "constraint",
+          "children": [
+            {
+              "atom": "sec.core.admin(\"erin\")",
+              "authority": "corporate_policy",
+              "by": "rule",
+              "children": [
+                {
+                  "atom": "sec.core.role(\"erin\", \"admin\")",
+                  "authority": "fact",
+                  "by": "fact",
+                  "id": "fact:sec.core.role(\"erin\", \"admin\")",
+                  "src": {
+                    "location": "roles#77",
+                    "source_id": "hr_db"
+                  }
+                }
+              ],
+              "id": "sec.core.r_admin",
+              "priority": 0,
+              "src": {
+                "location": "L8",
+                "source_id": "iam_policy.md"
+              }
+            }
+          ],
+          "id": "sec.core.c_admin_mfa",
+          "src": {
+            "location": "A.9.4.2",
+            "source_id": "ISMS.md"
+          },
+          "unless_absent": [
+            "sec.core.mfa_enabled(\"erin\")"
+          ]
+        },
+        "violation": "sec.core.c_admin_mfa(U=\"erin\")"
+      },
+      {
+        "constraint": "sec.core.c_admin_mfa",
+        "mus": [
+          {
+            "authority": "by llm",
+            "id": "assume:sec.core.role(\"frank\", \"admin\")",
+            "kind": "assume",
+            "relaxable": true,
+            "text": "sec.core.role(\"frank\", \"admin\")"
+          },
+          {
+            "authority": "corporate_policy",
+            "id": "sec.core.r_admin",
+            "kind": "rule",
+            "relaxable": true,
+            "src": {
+              "location": "L8",
+              "source_id": "iam_policy.md"
+            },
+            "text": "sec.core.r_admin（sec.core.admin(U)）"
+          }
+        ],
+        "proof": {
+          "atom": "違反 sec.core.c_admin_mfa(\"frank\")",
+          "by": "constraint",
+          "children": [
+            {
+              "atom": "sec.core.admin(\"frank\")",
+              "authority": "corporate_policy",
+              "by": "rule",
+              "children": [
+                {
+                  "atom": "sec.core.role(\"frank\", \"admin\")",
+                  "by": "assume",
+                  "confirmed": false,
+                  "id": "assume:sec.core.role(\"frank\", \"admin\")",
+                  "reason": "チャットの「frank も管理者」から推定",
+                  "via": "by llm"
+                }
+              ],
+              "id": "sec.core.r_admin",
+              "priority": 0,
+              "src": {
+                "location": "L8",
+                "source_id": "iam_policy.md"
+              }
+            }
+          ],
+          "id": "sec.core.c_admin_mfa",
+          "src": {
+            "location": "A.9.4.2",
+            "source_id": "ISMS.md"
+          },
+          "unless_absent": [
+            "sec.core.mfa_enabled(\"frank\")"
+          ]
+        },
+        "violation": "sec.core.c_admin_mfa(U=\"frank\")"
+      }
+    ],
+    "consistent": false,
+    "corrections": [
+      {
+        "cost": 6,
+        "remove": [
+          {
+            "authority": "by llm",
+            "id": "assume:sec.core.role(\"frank\", \"admin\")",
+            "kind": "assume",
+            "relaxable": true,
+            "text": "sec.core.role(\"frank\", \"admin\")"
+          },
+          {
+            "authority": "fact",
+            "id": "fact:sec.core.role(\"erin\", \"admin\")",
+            "kind": "fact",
+            "relaxable": true,
+            "src": {
+              "location": "roles#77",
+              "source_id": "hr_db"
+            },
+            "text": "sec.core.role(\"erin\", \"admin\")"
+          }
+        ],
+        "soft_penalty": [
+          0,
+          0
+        ]
+      }
+    ],
+    "soft_violations": [
+      "sec.core.c_auditor_separation(U=\"erin\")"
+    ],
+    "status": "ok",
+    "unanswered_holes": [
+      "?change_rows",
+      "?has_incident",
+      "?oncall_ok"
+    ]
+  },
+  "schema": "daigo.diagnose/1"
+}

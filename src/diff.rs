@@ -9,8 +9,9 @@ use crate::syntax::item_text;
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use schemars::JsonSchema;
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct SideInfo {
     pub valid_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -18,13 +19,13 @@ pub struct SideInfo {
     pub modules: Vec<String>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, JsonSchema)]
 pub struct Statements {
     pub added: Vec<String>,
     pub removed: Vec<String>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, JsonSchema)]
 pub struct TimeChanges {
     /// in force on the new side only
     pub now_effective: Vec<String>,
@@ -32,7 +33,7 @@ pub struct TimeChanges {
     pub no_longer_effective: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Change {
     /// conclusion | violation
     pub kind: String,
@@ -52,7 +53,7 @@ pub struct Change {
     pub proof_new: Option<ProofNode>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct DiffOut {
     pub status: String,
     pub old: SideInfo,

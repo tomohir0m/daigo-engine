@@ -1,0 +1,143 @@
+{
+  "result": {
+    "changes": [
+      {
+        "instance": "ops.prod_guard.allow(\"req2\")",
+        "kind": "conclusion",
+        "new": "false",
+        "old": "true",
+        "proof_old": {
+          "atom": "ops.prod_guard.allow(\"req2\")",
+          "authority": "corporate_policy",
+          "by": "rule",
+          "children": [
+            {
+              "atom": "ops.prod_guard.request(\"req2\", \"alice\", \"read\", \"prod\", \"orders\")",
+              "authority": "fact",
+              "by": "fact",
+              "id": "fact:ops.prod_guard.request(\"req2\", \"alice\", \"read\", \"prod\", \"orders\")",
+              "src": {
+                "location": "#2",
+                "source_id": "ctx:request"
+              }
+            },
+            {
+              "atom": "sec.core.user(\"alice\")",
+              "authority": "statutory",
+              "by": "bridge",
+              "children": [
+                {
+                  "atom": "data.ctx.principal(\"alice\")",
+                  "authority": "fact",
+                  "by": "fact",
+                  "id": "fact:data.ctx.principal(\"alice\")",
+                  "src": {
+                    "location": "users/alice",
+                    "source_id": "idp"
+                  }
+                }
+              ],
+              "id": "data.ctx.bridge1_l2r",
+              "priority": 0
+            },
+            {
+              "atom": "sec.core.role(\"alice\", \"admin\")",
+              "authority": "fact",
+              "by": "fact",
+              "id": "fact:sec.core.role(\"alice\", \"admin\")",
+              "src": {
+                "location": "roles#12",
+                "source_id": "hr_db"
+              }
+            }
+          ],
+          "id": "ops.prod_guard.r_allow",
+          "priority": 5,
+          "src": {
+            "location": "L5",
+            "source_id": "policy.md"
+          },
+          "unless_absent": [
+            "ops.prod_guard.deny(\"req2\")",
+            "ops.prod_guard.hard_block(\"req2\")"
+          ]
+        }
+      },
+      {
+        "instance": "ops.prod_guard.deny(\"req2\")",
+        "kind": "conclusion",
+        "new": "true",
+        "old": "false",
+        "proof_new": {
+          "atom": "ops.prod_guard.deny(\"req2\")",
+          "authority": "corporate_policy",
+          "by": "rule",
+          "children": [
+            {
+              "atom": "ops.prod_guard.request(\"req2\", \"alice\", \"read\", \"prod\", \"orders\")",
+              "authority": "fact",
+              "by": "fact",
+              "id": "fact:ops.prod_guard.request(\"req2\", \"alice\", \"read\", \"prod\", \"orders\")",
+              "src": {
+                "location": "#2",
+                "source_id": "ctx:request"
+              }
+            }
+          ],
+          "id": "ops.prod_guard.r_pii_read",
+          "priority": 12,
+          "src": {
+            "location": "L14",
+            "source_id": "policy.md"
+          },
+          "unless_absent": [
+            "sec.core.role(\"alice\", \"auditor\")"
+          ]
+        }
+      }
+    ],
+    "counts": {
+      "false→true": 1,
+      "true→false": 1
+    },
+    "new": {
+      "modules": [
+        "data.ctx@1.0.0",
+        "ops.prod_guard@2.2.0",
+        "ops.runbook@1.0.0",
+        "sec.core@1.2.0"
+      ],
+      "valid_at": "2026-05-01"
+    },
+    "old": {
+      "modules": [
+        "data.ctx@1.0.0",
+        "ops.prod_guard@2.1.0",
+        "ops.runbook@1.0.0",
+        "sec.core@1.2.0"
+      ],
+      "valid_at": "2026-05-01"
+    },
+    "statements": {
+      "added": [
+        "ops.prod_guard: module ops.prod_guard @version(\"2.2.0\")",
+        "ops.prod_guard: rule r_pii_read [authority: corporate_policy, priority: 12] @src(\"policy.md\", \"L14\"):\n  deny(R) when request(R, U, \"read\", \"prod\", \"orders\")\n    unless sec.role(U, \"auditor\")"
+      ],
+      "removed": [
+        "ops.prod_guard: module ops.prod_guard @version(\"2.1.0\")"
+      ]
+    },
+    "status": "ok",
+    "time": {
+      "no_longer_effective": [],
+      "now_effective": []
+    },
+    "unanswered_holes": [
+      "?change_rows",
+      "?has_incident",
+      "?oncall_ok"
+    ],
+    "unchanged": 18
+  },
+  "schema": "daigo.diff/1"
+}

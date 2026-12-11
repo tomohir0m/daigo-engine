@@ -7,8 +7,9 @@ use crate::syntax::{atom_text, lit_text, value_text};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use schemars::JsonSchema;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct Finding {
     pub severity: String,
     pub code: String,
@@ -17,7 +18,7 @@ pub struct Finding {
     pub items: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Stats {
     pub modules: usize,
     pub facts: usize,
@@ -27,7 +28,7 @@ pub struct Stats {
     pub holes: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct AuditOut {
     pub status: String,
     pub ok: bool,

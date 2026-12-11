@@ -1,0 +1,869 @@
+{
+  "$defs": {
+    "ArithOp": {
+      "enum": [
+        "add",
+        "sub",
+        "mul"
+      ],
+      "type": "string"
+    },
+    "Atom": {
+      "properties": {
+        "args": {
+          "items": {
+            "$ref": "#/$defs/Term"
+          },
+          "type": "array"
+        },
+        "pred": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pred",
+        "args"
+      ],
+      "type": "object"
+    },
+    "Attempt": {
+      "properties": {
+        "blockers": {
+          "items": {
+            "$ref": "#/$defs/ProofNode"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "stopped_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "stopped_at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "Budget": {
+      "properties": {
+        "max_nodes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_steps": {
+          "description": "plan: longest action sequence to try",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FetchRecord": {
+      "properties": {
+        "args": {
+          "description": "bound arguments of the lookup; null = unbound",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Value"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "at": {
+          "type": "string"
+        },
+        "predicate": {
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Value"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "via": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "predicate",
+        "args",
+        "rows",
+        "via",
+        "at"
+      ],
+      "type": "object"
+    },
+    "GoalOut": {
+      "properties": {
+        "goal": {
+          "type": "string"
+        },
+        "holds": {
+          "type": "string"
+        },
+        "proof": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProofNode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why_not": {
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "goal",
+        "holds"
+      ],
+      "type": "object"
+    },
+    "PlanOut": {
+      "properties": {
+        "cost": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "explored": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "found": {
+          "type": "boolean"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerifyOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "goal",
+        "found",
+        "steps",
+        "cost",
+        "explored"
+      ],
+      "type": "object"
+    },
+    "ProofNode": {
+      "properties": {
+        "atom": {
+          "type": "string"
+        },
+        "authority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/ProofNode"
+          },
+          "type": "array"
+        },
+        "conditions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "confirmed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fetched_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recorded_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sealed": {
+          "type": "boolean"
+        },
+        "src": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unless_absent": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "valid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Validity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "via": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "atom",
+        "by"
+      ],
+      "type": "object"
+    },
+    "QueryOp": {
+      "enum": [
+        "audit",
+        "infer",
+        "abduce",
+        "diagnose",
+        "plan",
+        "verify_plan"
+      ],
+      "type": "string"
+    },
+    "QueryRecord": {
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "known_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/QueryOp"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/Atom"
+          },
+          "type": "array"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Atom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valid_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "valid_at"
+      ],
+      "type": "object"
+    },
+    "Receipt": {
+      "properties": {
+        "answers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          },
+          "type": "object"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "external_fetches": {
+          "items": {
+            "$ref": "#/$defs/FetchRecord"
+          },
+          "type": "array"
+        },
+        "proof_tree_hash": {
+          "type": "string"
+        },
+        "public_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "$ref": "#/$defs/QueryRecord"
+        },
+        "query_ir_hash": {
+          "type": "string"
+        },
+        "receipt_id": {
+          "type": "string"
+        },
+        "receipt_version": {
+          "default": 1,
+          "description": "Receipt format version (`RECEIPT_VERSION`)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resolved_holes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          },
+          "type": "object"
+        },
+        "result": {
+          "$ref": "#/$defs/ResultSummary"
+        },
+        "result_hash": {
+          "type": "string"
+        },
+        "signature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_hash": {
+          "type": "string"
+        },
+        "solver_versions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "receipt_version",
+        "receipt_id",
+        "engine_version",
+        "solver_versions",
+        "snapshot_hash",
+        "query",
+        "query_ir_hash",
+        "answers",
+        "external_fetches",
+        "result",
+        "result_hash",
+        "proof_tree_hash",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "ResultSummary": {
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "depends_on_unconfirmed_assumptions": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "decision",
+        "depends_on_unconfirmed_assumptions"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "properties": {
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id"
+      ],
+      "type": "object"
+    },
+    "StepOut": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "added": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "call": {
+          "type": "string"
+        },
+        "cost": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "new_violations": {
+          "items": {
+            "$ref": "#/$defs/ViolOut"
+          },
+          "type": "array"
+        },
+        "pre": {
+          "description": "true / false / unknown",
+          "type": "string"
+        },
+        "proof": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProofNode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "requires_confirmation": {
+          "type": "boolean"
+        },
+        "resolved_violations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "step": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "why_not": {
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "step",
+        "call",
+        "action",
+        "cost",
+        "pre",
+        "requires_confirmation",
+        "added",
+        "removed",
+        "new_violations",
+        "resolved_violations"
+      ],
+      "type": "object"
+    },
+    "Term": {
+      "oneOf": [
+        {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "t": {
+              "const": "var",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "t": {
+              "const": "hole",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "t": {
+              "const": "const",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "t",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "l": {
+              "$ref": "#/$defs/Term"
+            },
+            "op": {
+              "$ref": "#/$defs/ArithOp"
+            },
+            "r": {
+              "$ref": "#/$defs/Term"
+            },
+            "t": {
+              "const": "arith",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "op",
+            "l",
+            "r"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Validity": {
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "int": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "int"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "str": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "str"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bool": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "bool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "ISO date `YYYY-MM-DD`",
+          "properties": {
+            "date": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "date"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "VerifyOut": {
+      "properties": {
+        "failed_at": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "initial_violations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "partial_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires_confirmation": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepOut"
+          },
+          "type": "array"
+        },
+        "total_cost": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "unanswered_holes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verdict": {
+          "description": "ok / ng / unknown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "verdict",
+        "steps",
+        "initial_violations",
+        "total_cost",
+        "requires_confirmation",
+        "unanswered_holes"
+      ],
+      "type": "object"
+    },
+    "ViolOut": {
+      "properties": {
+        "constraint": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "proof": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProofNode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "truth": {
+          "description": "true / unknown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance",
+        "constraint",
+        "truth"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "plan.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "op": {
+      "const": "plan"
+    },
+    "receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Receipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipt_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result": {
+      "$ref": "#/$defs/PlanOut"
+    },
+    "schema": {
+      "const": "daigo.plan/1"
+    }
+  },
+  "required": [
+    "schema",
+    "result",
+    "op"
+  ],
+  "title": "Envelope",
+  "type": "object"
+}

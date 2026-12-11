@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
+use schemars::JsonSchema;
 
 pub type PredId = u32;
 pub type HoleId = u32;
@@ -1293,7 +1294,7 @@ impl Compiled {
             }
         }
         if let Some(e) = cfg.ext.take_error() {
-            bail!("外部データ: {e}");
+            return Err(crate::contract::prefixed(e, "外部データ"));
         }
         model.conds = conds.into_inner();
         model.partial = stop.into_inner();
@@ -1462,7 +1463,7 @@ impl Compiled {
 
 // ---------------------------------------------------------------- proofs
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq, JsonSchema)]
 pub struct ProofNode {
     pub atom: String,
     pub by: String,

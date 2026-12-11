@@ -1,3 +1,5 @@
+#[macro_use]
+mod contract;
 mod abduce;
 mod asp;
 mod audit;
@@ -18,6 +20,7 @@ mod store;
 mod syntax;
 mod util;
 
+use contract::{Code, CodeExt};
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Parser, Subcommand};
 use ir::*;
@@ -206,7 +209,19 @@ enum Cmd {
         require_signed: bool,
     },
     /// 署名鍵を作る
-    Keygen { out: PathBuf },
+    Keygen {
+        out: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 公開している JSON Schema を書き出す（--out なしなら一覧）
+    Schema {
+        /// スキーマ名（infer、ir、receipt など）。省略するとすべて
+        name: Option<String>,
+        /// このフォルダに <名前>.schema.json として書く
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// 二軸時間ストア
     Store {
         #[command(subcommand)]
@@ -222,6 +237,8 @@ enum StoreCmd {
         paths: Vec<PathBuf>,
         #[arg(long)]
         at: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// 文を 1 つ追加する
     Assert {
@@ -231,6 +248,8 @@ enum StoreCmd {
         statement: String,
         #[arg(long)]
         at: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// 記録を撤回する
     Retract {
@@ -238,6 +257,8 @@ enum StoreCmd {
         id: i64,
         #[arg(long)]
         at: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// 記録の一覧
     Log {
@@ -277,8 +298,8 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 fn load_program(paths: &[PathBuf]) -> Result<Program> {
     let mut prog = Program::default();
     for f in collect_files(paths)? {
-        let text = std::fs::read_to_string(&f).map_err(|e| anyhow!("{} を読めません: {e}", f.display()))?;
-        let m = syntax::parse_module(&text).map_err(|e| anyhow!("{}: {e}", f.display()))?;
+        let text = std::fs::read_to_string(&f).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", f.display()))?;
+        let m = syntax::parse_module(&text).map_err(|e| err_code!(Code::SyntaxError, "{}: {e}", f.display()))?;
         prog.modules.push(m);
     }
     prog.normalize();
@@ -288,8 +309,8 @@ fn load_program(paths: &[PathBuf]) -> Result<Program> {
 fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
     match &c.db {
         Some(db) => {
-            let st = store::Store::open(db)?;
-            let (p, k) = st.snapshot(c.known_at.as_deref())?;
+            let st = store::Store::open(db).code(Code::StoreError)?;
+            let (p, k) = st.snapshot(c.known_at.as_deref()).code(Code::StoreError)?;
             Ok((p, Some(k)))
         }
         None => {
@@ -361,8 +382,8 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
         Some(p) => p,
         None => program_for(c)?,
     };
-    let kb = kb::resolve(&prog)?;
-    let answers = answers_for(&kb, c)?;
+    let kb = resolve(&prog)?;
+    let answers = answers_for(&kb, c).code(Code::InvalidAnswer)?;
     let valid = c.valid_at.clone().or_else(|| as_of.valid.clone());
     let mut b = budget.clone();
     if c.timeout_ms.is_some() {
@@ -374,7 +395,7 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
     let mut s = ops::Session::new(&kb, answers, valid.as_deref(), None, b.clone())?;
     s.set_exec(ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(b.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() });
     let target = match goal {
-        Some(g) => Some(kb.qualify_goal(&syntax::parse_atom_text(g)?)?),
+        Some(g) => Some(syntax::parse_atom_text(g).and_then(|a| kb.qualify_goal(&a)).code(Code::InvalidGoal)?),
         None => None,
     };
     let result = receipt::execute(&s, &prog, op, target.as_ref(), steps)?;
@@ -394,12 +415,12 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, translate_only: bool, explain: bool, save: Option<&std::path::Path>, examples: Option<&std::path::Path>) -> Result<()> {
+fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, translate_only: bool, explain: bool, save: Option<&std::path::Path>, examples: Option<&std::path::Path>) -> Result<i32> {
     if text.is_empty() {
         bail!("文章が空です");
     }
     let (prog, known) = program_for(c)?;
-    let kb = kb::resolve(&prog)?;
+    let kb = resolve(&prog)?;
     let examples = match examples {
         Some(p) => gateway::load_examples(&prog, &kb, p)?,
         None => vec![],
@@ -410,6 +431,7 @@ fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, trans
     }
     let mut kernel_text = String::new();
     let mut rcpt = None;
+    let mut exit = if tr.out.status == "translation_failed" { contract::EXIT_RUNTIME } else { contract::EXIT_OK };
     if let (Some(m), Some(op), false) = (tr.module.clone(), tr.op, translate_only) {
         let mut p2 = prog.clone();
         p2.modules.retain(|x| x.name != gateway::INPUT_MODULE);
@@ -419,6 +441,7 @@ fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, trans
         let goal = tr.goal.as_ref().map(syntax::atom_text);
         let (result, r) = run_query(&c2, op, goal.as_deref(), &tr.steps, &AsOf::default(), &Budget::default(), Some((p2, known)))?;
         kernel_text = report_text(op, &result);
+        exit = verdict_exit(op, &result);
         tr.out.result = Some(result);
         if let Some((r, p)) = r {
             tr.out.receipt_id = Some(r.receipt_id.clone());
@@ -429,7 +452,7 @@ fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, trans
         }
     }
     if c.json {
-        let mut j = serde_json::json!({ "op": "ask", "result": tr.out });
+        let mut j = contract::envelope("ask", None, serde_json::to_value(&tr.out)?);
         if let Some(p) = &rcpt {
             j["receipt_path"] = serde_json::json!(p.display().to_string());
         }
@@ -452,6 +475,44 @@ fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, trans
             println!("証跡: {}（{id}）", p.display());
         }
     }
+    Ok(exit)
+}
+
+fn resolve(p: &Program) -> Result<kb::Kb> {
+    p.check_version()?;
+    kb::resolve(p).code(Code::InvalidKb)
+}
+
+/// Exit code for an operation's verdict: only verification-type results carry one.
+fn verdict_exit(op: QueryOp, r: &serde_json::Value) -> i32 {
+    match op {
+        QueryOp::VerifyPlan => match r.get("verdict").and_then(|v| v.as_str()) {
+            Some("ng") => contract::EXIT_NG,
+            Some("unknown") => contract::EXIT_UNDECIDED,
+            _ if r.get("requires_confirmation") == Some(&serde_json::Value::Bool(true)) => contract::EXIT_UNDECIDED,
+            _ => contract::EXIT_OK,
+        },
+        QueryOp::Audit if r.get("ok") == Some(&serde_json::Value::Bool(false)) => contract::EXIT_NG,
+        _ => contract::EXIT_OK,
+    }
+}
+
+/// NG outranks undecided, undecided outranks OK.
+fn worst(a: i32, b: i32) -> i32 {
+    let rank = |x: i32| match x {
+        contract::EXIT_NG => 2,
+        contract::EXIT_UNDECIDED => 1,
+        _ => 0,
+    };
+    if rank(b) > rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+fn print_json(j: &serde_json::Value) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(j)?);
     Ok(())
 }
 
@@ -466,27 +527,45 @@ fn report_text(op: QueryOp, result: &serde_json::Value) -> String {
     }
 }
 
+/// Runs one operation; prints the text report, or returns the JSON envelope when `c.json`.
 #[allow(clippy::too_many_arguments)]
-fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<()> {
+fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<(serde_json::Value, i32)> {
     let (result, rcpt) = run_query(c, op, goal, steps, as_of, budget, prog_known)?;
+    let exit = verdict_exit(op, &result);
     if c.json {
-        let mut j = serde_json::json!({ "op": op.name(), "result": result });
+        let mut j = contract::envelope(op.name(), Some(op.name()), result);
         if let Some((r, p)) = &rcpt {
             j["receipt"] = serde_json::to_value(r)?;
             j["receipt_path"] = serde_json::json!(p.display().to_string());
         }
-        println!("{}", serde_json::to_string_pretty(&j)?);
-    } else {
-        print!("{}", report_text(op, &result));
-        if let Some((r, p)) = &rcpt {
-            println!("証跡: {}（{}{}）", p.display(), r.receipt_id, if r.signature.is_some() { "、署名あり" } else { "" });
-        }
+        return Ok((j, exit));
     }
-    Ok(())
+    print!("{}", report_text(op, &result));
+    if let Some((r, p)) = &rcpt {
+        println!("証跡: {}（{}{}）", p.display(), r.receipt_id, if r.signature.is_some() { "、署名あり" } else { "" });
+    }
+    Ok((serde_json::Value::Null, exit))
+}
+
+/// A single operation from the command line.
+#[allow(clippy::too_many_arguments)]
+fn one_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], budget: &Budget) -> Result<i32> {
+    let (j, exit) = run_op(c, op, goal, steps, &AsOf::default(), budget, None)?;
+    if c.json {
+        print_json(&j)?;
+    }
+    Ok(exit)
 }
 
 fn real_main() -> Result<i32> {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) if matches!(e.kind(), clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) => {
+            print!("{}", e.render());
+            return Ok(if e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand { contract::EXIT_INPUT } else { contract::EXIT_OK });
+        }
+        Err(e) => return Err(contract::coded(Code::Usage, e.render().to_string().trim().trim_start_matches("error: ").to_string())),
+    };
     match cli.cmd {
         Cmd::Parse { paths } => {
             let prog = load_program(&paths)?;
@@ -502,21 +581,23 @@ fn real_main() -> Result<i32> {
             }
         }
         Cmd::Unparse { path } => {
-            let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-            let prog: Program = if j.get("modules").is_some() { serde_json::from_value(j)? } else { Program { modules: vec![serde_json::from_value(j)?] } };
+            let text = std::fs::read_to_string(&path).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", path.display()))?;
+            let j: serde_json::Value = serde_json::from_str(&text).code(Code::SyntaxError)?;
+            let prog: Program = if j.get("modules").is_some() { serde_json::from_value(j) } else { serde_json::from_value(j).map(|m| Program { modules: vec![m] }) }.code(Code::SyntaxError)?;
+            prog.check_version()?;
             for m in &prog.modules {
                 print!("{}", syntax::module_text(m));
             }
         }
-        Cmd::Audit(c) => run_op(&c, QueryOp::Audit, None, &[], &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Infer { goal, c } => run_op(&c, QueryOp::Infer, Some(&goal), &[], &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Abduce { goal, c } => run_op(&c, QueryOp::Abduce, Some(&goal), &[], &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Diagnose { goal, c } => run_op(&c, QueryOp::Diagnose, goal.as_deref(), &[], &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Audit(c) => return one_op(&c, QueryOp::Audit, None, &[], &Budget::default()),
+        Cmd::Infer { goal, c } => return one_op(&c, QueryOp::Infer, Some(&goal), &[], &Budget::default()),
+        Cmd::Abduce { goal, c } => return one_op(&c, QueryOp::Abduce, Some(&goal), &[], &Budget::default()),
+        Cmd::Diagnose { goal, c } => return one_op(&c, QueryOp::Diagnose, goal.as_deref(), &[], &Budget::default()),
         Cmd::VerifyPlan { steps, goal, c } => {
-            let steps = steps.iter().map(|x| syntax::parse_atom_text(x)).collect::<Result<Vec<_>>>()?;
-            run_op(&c, QueryOp::VerifyPlan, goal.as_deref(), &steps, &AsOf::default(), &Budget::default(), None)?
+            let steps = steps.iter().map(|x| syntax::parse_atom_text(x)).collect::<Result<Vec<_>>>().code(Code::InvalidGoal)?;
+            return one_op(&c, QueryOp::VerifyPlan, goal.as_deref(), &steps, &Budget::default());
         }
-        Cmd::Plan { goal, max_steps, c } => run_op(&c, QueryOp::Plan, Some(&goal), &[], &AsOf::default(), &Budget { max_steps, ..Default::default() }, None)?,
+        Cmd::Plan { goal, max_steps, c } => return one_op(&c, QueryOp::Plan, Some(&goal), &[], &Budget { max_steps, ..Default::default() }),
         Cmd::Serve { mcp: _, c } => mcp::serve(&c)?,
         Cmd::Ask { text, llm, llm_url, llm_timeout_ms, max_retries, translate_only, explain, save_input, examples, c } => {
             let text = if text == "-" {
@@ -533,12 +614,12 @@ fn real_main() -> Result<i32> {
                 timeout: std::time::Duration::from_millis(llm_timeout_ms),
                 exec: ext::ExecPolicy { allow: c.allow_exec, timeout_ms: llm_timeout_ms, ..Default::default() },
             };
-            run_ask(&c, &llm, text.trim(), max_retries, translate_only, explain, save_input.as_deref(), examples.as_deref())?
+            return run_ask(&c, &llm, text.trim(), max_retries, translate_only, explain, save_input.as_deref(), examples.as_deref());
         }
         Cmd::Diff { old, new, goal, old_known_at, new_known_at, old_valid_at, new_valid_at, fail_on_change, c } => {
             let (po, ko) = side_program(&c, &old, old_known_at.as_deref().or(c.known_at.as_deref()))?;
             let (pn, kn) = side_program(&c, &new, new_known_at.as_deref().or(c.known_at.as_deref()))?;
-            let (kbo, kbn) = (kb::resolve(&po).map_err(|e| anyhow!("旧版: {e}"))?, kb::resolve(&pn).map_err(|e| anyhow!("新版: {e}"))?);
+            let (kbo, kbn) = (resolve(&po).map_err(|e| contract::prefixed(e, "旧版"))?, resolve(&pn).map_err(|e| contract::prefixed(e, "新版"))?);
             // answers apply to each side where the hole exists
             let lenient = |kb: &kb::Kb| -> Result<BTreeMap<String, Value>> {
                 let mut c2 = c.clone();
@@ -548,7 +629,7 @@ fn real_main() -> Result<i32> {
             for a in &c.answers {
                 if let Some((k, v)) = a.split_once('=') {
                     if ops::parse_answer(&kbo, k.trim(), v.trim()).is_err() {
-                        ops::parse_answer(&kbn, k.trim(), v.trim())?;
+                        ops::parse_answer(&kbn, k.trim(), v.trim()).code(Code::InvalidAnswer)?;
                     }
                 }
             }
@@ -558,21 +639,22 @@ fn real_main() -> Result<i32> {
             let mut sn = ops::Session::new(&kbn, lenient(&kbn)?, new_valid_at.as_deref().or(c.valid_at.as_deref()), None, budget)?;
             so.set_exec(exec.clone());
             sn.set_exec(exec);
-            let goals = |kb: &kb::Kb| -> Result<Vec<Atom>> { goal.iter().map(|g| syntax::parse_atom_text(g).and_then(|a| kb.qualify_goal(&a).or(Ok(a)))).collect() };
+            let goals = |kb: &kb::Kb| -> Result<Vec<Atom>> { goal.iter().map(|g| syntax::parse_atom_text(g).and_then(|a| kb.qualify_goal(&a).or(Ok(a)))).collect::<Result<Vec<_>>>().code(Code::InvalidGoal) };
             let out = diff::diff(&diff::Side { s: &so, prog: &po, known_at: ko }, &diff::Side { s: &sn, prog: &pn, known_at: kn }, &goals(&kbo)?, &goals(&kbn)?)?;
             if c.json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "result": out }))?);
+                print_json(&contract::envelope("diff", None, serde_json::to_value(&out)?))?;
             } else {
                 print!("{}", report::diff(&serde_json::to_value(&out)?));
             }
-            return Ok(if fail_on_change && !out.changes.is_empty() { 1 } else { 0 });
+            return Ok(if fail_on_change && !out.changes.is_empty() { contract::EXIT_NG } else { contract::EXIT_OK });
         }
         Cmd::Run(c) => {
             let (prog, known) = program_for(&c)?;
-            let kb = kb::resolve(&prog)?;
+            let kb = resolve(&prog)?;
             if kb.queries.is_empty() {
                 bail!("query 文がありません");
             }
+            let (mut exit, mut results) = (contract::EXIT_OK, vec![]);
             for (i, (_, q)) in kb.queries.clone().into_iter().enumerate() {
                 let goal = q.target.as_ref().map(syntax::atom_text);
                 if !c.json {
@@ -589,15 +671,21 @@ fn real_main() -> Result<i32> {
                     }
                     _ => (prog.clone(), known.clone()),
                 };
-                run_op(&c, q.op, goal.as_deref(), &q.steps, &q.as_of, &q.budget, Some(pk))?;
+                let (j, e) = run_op(&c, q.op, goal.as_deref(), &q.steps, &q.as_of, &q.budget, Some(pk))?;
+                exit = worst(exit, e);
+                results.push(j);
             }
+            if c.json {
+                print_json(&contract::envelope("run", None, serde_json::json!({ "results": results })))?;
+            }
+            return Ok(exit);
         }
         Cmd::Replay { receipt: path, state, json, pubkey, require_signed } => {
             let st = receipt::StateDir { root: state };
             let keys = pubkey.iter().map(|k| receipt::parse_pubkey(k)).collect::<Result<Vec<_>>>()?;
             let (out, _) = receipt::replay(&st, &path, &receipt::Trust { keys, require_signed })?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
+                print_json(&contract::envelope("replay", None, serde_json::to_value(&out)?))?;
             } else {
                 println!(
                     "再生 {}: 結果 {}、証明木 {}、署名 {} → {}",
@@ -619,47 +707,90 @@ fn real_main() -> Result<i32> {
                     println!("  注意: Receipt 自身に書かれた公開鍵で確かめただけです。--pubkey で信頼する鍵を指定してください");
                 }
             }
-            return Ok(if out.ok { 0 } else { 1 });
+            return Ok(if out.ok { contract::EXIT_OK } else { contract::EXIT_NG });
         }
-        Cmd::Keygen { out } => {
-            let (pk, pub_path) = receipt::keygen(&out)?;
-            println!("秘密鍵を {} に、公開鍵を {} に書きました。公開鍵: {pk}", out.display(), pub_path.display());
+        Cmd::Keygen { out, json } => {
+            let (pk, pub_path) = receipt::keygen(&out).code(Code::IoError)?;
+            if json {
+                let k = contract::KeygenOut { secret_key_path: out.display().to_string(), public_key_path: pub_path.display().to_string(), public_key: pk };
+                print_json(&contract::envelope("keygen", None, serde_json::to_value(k)?))?;
+            } else {
+                println!("秘密鍵を {} に、公開鍵を {} に書きました。公開鍵: {pk}", out.display(), pub_path.display());
+            }
+        }
+        Cmd::Schema { name, out } => {
+            let all = contract::schemas();
+            let pick: Vec<(&String, &serde_json::Value)> = match &name {
+                Some(n) => vec![all.get_key_value(n).ok_or_else(|| err_code!(Code::InvalidInput, "スキーマ {n} はありません（{}）", all.keys().cloned().collect::<Vec<_>>().join(", ")))?],
+                None => all.iter().collect(),
+            };
+            match out {
+                Some(dir) => {
+                    std::fs::create_dir_all(&dir).code(Code::IoError)?;
+                    for (n, s) in pick {
+                        std::fs::write(dir.join(format!("{n}.schema.json")), serde_json::to_string_pretty(s)? + "\n").code(Code::IoError)?;
+                    }
+                }
+                None if name.is_some() => print_json(pick[0].1)?,
+                None => {
+                    for (n, _) in pick {
+                        println!("{n}");
+                    }
+                }
+            }
         }
         Cmd::Store { cmd } => match cmd {
-            StoreCmd::Load { db, paths, at } => {
+            StoreCmd::Load { db, paths, at, json } => {
                 let prog = load_program(&paths)?;
-                let mut st = store::Store::open(&db)?;
+                let mut st = store::Store::open(&db).code(Code::StoreError)?;
                 // check the store as it will be after loading
-                let (mut cur, _) = st.snapshot(None)?;
+                let (mut cur, _) = st.snapshot(None).code(Code::StoreError)?;
                 for m in &prog.modules {
                     cur.modules.retain(|x| x.name != m.name);
                     cur.modules.push(m.clone());
                 }
                 cur.normalize();
-                kb::resolve(&cur).map_err(|e| anyhow!("読み込む前の検査で止めました: {e}"))?;
-                for (m, r) in prog.modules.iter().zip(st.load_many(&prog.modules, at.as_deref())?) {
-                    println!("{}: 追加 {}、撤回 {}、変更なし {}（記録 {}、tx{}）", m.name, r.added, r.retracted, r.kept, r.at, r.tx);
+                resolve(&cur).map_err(|e| contract::prefixed(e, "読み込む前の検査で止めました"))?;
+                let reports = st.load_many(&prog.modules, at.as_deref()).code(Code::StoreError)?;
+                let w: Vec<contract::StoreWrite> = prog.modules.iter().zip(reports).map(|(m, r)| contract::StoreWrite { module: m.name.clone(), added: r.added, retracted: r.retracted, kept: r.kept, at: r.at, tx: r.tx }).collect();
+                if json {
+                    print_json(&contract::envelope("store.load", None, serde_json::to_value(&w)?))?;
+                } else {
+                    for r in w {
+                        println!("{}: 追加 {}、撤回 {}、変更なし {}（記録 {}、tx{}）", r.module, r.added, r.retracted, r.kept, r.at, r.tx);
+                    }
                 }
             }
-            StoreCmd::Assert { db, module, statement, at } => {
-                let it = syntax::parse_item(&statement)?;
-                let mut st = store::Store::open(&db)?;
-                let r = st.assert_item(&module, &it, at.as_deref())?;
-                // the result must still resolve
-                let (p, _) = st.snapshot(None)?;
-                kb::resolve(&p)?;
-                println!("追加しました（記録 {}）", r.at);
+            StoreCmd::Assert { db, module, statement, at, json } => {
+                let it = syntax::parse_item(&statement).code(Code::SyntaxError)?;
+                let mut st = store::Store::open(&db).code(Code::StoreError)?;
+                // the store must still resolve with the statement added: check before writing
+                let (mut cur, _) = st.snapshot(None).code(Code::StoreError)?;
+                if let Some(m) = cur.modules.iter_mut().find(|m| m.name == module) {
+                    m.items.push(it.clone());
+                    resolve(&cur).map_err(|e| contract::prefixed(e, "追加する前の検査で止めました"))?;
+                }
+                let r = st.assert_item(&module, &it, at.as_deref()).code(Code::StoreError)?;
+                if json {
+                    print_json(&contract::envelope("store.assert", None, serde_json::to_value(contract::StoreWrite { module, added: r.added, retracted: r.retracted, kept: r.kept, at: r.at, tx: r.tx })?))?;
+                } else {
+                    println!("追加しました（記録 {}）", r.at);
+                }
             }
-            StoreCmd::Retract { db, id, at } => {
-                let mut st = store::Store::open(&db)?;
-                let r = st.retract(id, at.as_deref())?;
-                println!("撤回しました（記録 {}）", r.at);
+            StoreCmd::Retract { db, id, at, json } => {
+                let mut st = store::Store::open(&db).code(Code::StoreError)?;
+                let r = st.retract(id, at.as_deref()).code(Code::StoreError)?;
+                if json {
+                    print_json(&contract::envelope("store.retract", None, serde_json::to_value(contract::StoreWrite { module: String::new(), added: r.added, retracted: r.retracted, kept: r.kept, at: r.at, tx: r.tx })?))?;
+                } else {
+                    println!("撤回しました（記録 {}）", r.at);
+                }
             }
             StoreCmd::Log { db, module, json } => {
-                let st = store::Store::open(&db)?;
-                let rows = st.log(module.as_deref())?;
+                let st = store::Store::open(&db).code(Code::StoreError)?;
+                let rows = st.log(module.as_deref()).code(Code::StoreError)?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                    print_json(&contract::envelope("store.log", None, serde_json::to_value(&rows)?))?;
                 } else {
                     for r in rows {
                         println!("{:>4} tx{:<3} {} {}{}  {}", r.id, r.tx, r.recorded_at, r.retracted_at.map(|x| format!("撤回 {x} ")).unwrap_or_default(), r.module, r.text);
@@ -672,11 +803,25 @@ fn real_main() -> Result<i32> {
 }
 
 fn main() {
+    let json = std::env::args().any(|a| a == "--json");
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("内部エラー: {info}");
+        eprintln!("エラー（internal_error）: {msg}");
+        if json {
+            println!("{}", contract::error_json(Code::InternalError, &msg));
+        }
+        std::process::exit(contract::EXIT_RUNTIME);
+    }));
     match real_main() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("エラー: {e}");
-            std::process::exit(2);
+            let (code, msg) = contract::classify(&e);
+            let j = contract::error_json(code, &msg);
+            eprintln!("エラー（{}）: {msg}", j["error"]["code"].as_str().unwrap_or(""));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+            }
+            std::process::exit(code.exit());
         }
     }
 }

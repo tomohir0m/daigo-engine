@@ -7,12 +7,13 @@ use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use schemars::JsonSchema;
 
 pub struct Store {
     conn: Connection,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct LogRow {
     pub id: i64,
     pub tx: i64,
@@ -23,7 +24,7 @@ pub struct LogRow {
     pub retracted_at: Option<String>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, JsonSchema)]
 pub struct LoadReport {
     pub tx: i64,
     pub at: String,

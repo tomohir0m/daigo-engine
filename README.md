@@ -23,6 +23,7 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 | CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
 | MCP | `src/mcp.rs`（JSON-RPC 2.0、標準入出力） |
 | L3 | `src/gateway.rs`（翻訳、グラウンディング、CEGIS、要約の照合） |
+| 契約 | `src/contract.rs`（JSON の版、エラーコード、終了コード、JSON Schema）、`schemas/` |
 
 カーネル（L0〜L2）は LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
 
@@ -57,7 +58,7 @@ daigo diagnose --goal 'allow("req5")' $K --valid-at 2026-05-01
 daigo run $K packs/iam_guard/queries.daigo        # ファイルの中の query 文を実行
 ```
 
-- `--json` を付けると、機械向けの JSON を出します。
+- `--json` を付けると、機械向けの JSON を出します（形式は「互換性の方針」を参照）。
 - `--receipt` を付けると、Receipt を発行します（`--sign 鍵` で署名つき）。
 - ゴールの述語名は、一意ならモジュール名を省略できます。
 
@@ -234,6 +235,80 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
   - `invalid`: 署名が内容と合いません（NG）。
   - `unsigned`: 署名がありません。`--require-signed` か `--pubkey` を付けたときは NG になります。
 
+## 互換性の方針
+
+ほかのリポジトリから安定して呼び出せるよう、次のものを公開の契約として扱います。互換性を壊す変更をするときは、該当する版を上げます。
+
+| 契約 | 版 | 内容 |
+| --- | --- | --- |
+| CLI の `--json` 出力 | 各出力の `schema`（例: `daigo.infer/1`） | 形式は `schemas/<名前>.schema.json` |
+| エラー | `daigo.error/1` | エラーコードと終了コード |
+| 終了コード | — | 下の表 |
+| MCP | 同上 | ツール定義と、`structuredContent`（CLI の `--json` と同じ形） |
+| Daigo IR | 各モジュールの `ir_version`（今は 1） | `schemas/ir.schema.json` と `.daigo` 構文 |
+| Decision Receipt | `receipt_version`（今は 1） | `schemas/receipt.schema.json` |
+
+契約に含まないもの:
+
+- 人向けの日本語の表示。JSON の中の `message` や `reason` などの文言も含みます。
+- Rust のライブラリ API。当面は 0.x の不安定な扱いです。
+
+### JSON の形
+
+```json
+{ "schema": "daigo.infer/1", "op": "infer", "result": { ... }, "receipt": { ... }, "receipt_path": "..." }
+```
+
+- `op` は照会の操作（infer、abduce、diagnose、audit、verify_plan、plan）だけに付きます。
+- `receipt` と `receipt_path` は `--receipt` のときだけ付きます。
+- `run` は `{"schema": "daigo.run/1", "result": {"results": [各照会の JSON, ...]}}` です。
+- 版つきの JSON を出すコマンドは、照会の操作のほか `ask`、`diff`、`replay`、`run`、`store load / assert / retract / log`、`keygen` です。`parse` は IR そのもの（`ir_version` つき）を出します。
+- `daigo schema` でスキーマの一覧を、`daigo schema infer` で 1 つを、`daigo schema --out schemas` ですべてを書き出せます。
+- 新しい版の IR や Receipt を古いエンジンに渡すと、`unsupported_version` で止まります。
+
+### 終了コード
+
+| コード | 意味 | 返すとき |
+| --- | --- | --- |
+| 0 | 正常 | 成功した。判定を終了コードに反映しないコマンドでは、判定によらず 0（`infer` が成り立たないときも 0） |
+| 1 | 論理的な NG | `verify-plan` が NG、`audit` にエラー、`diff --fail-on-change` で変化あり、`replay` が不一致・署名 NG |
+| 2 | 引数・入力のエラー | 下の表のエラーコードのうち、入力に関するもの |
+| 3 | 実行時のエラー | ソルバ、LLM、外部データ、ストア、入出力、内部のエラー。`ask` の翻訳が失敗したとき（結果の JSON は出す） |
+| 4 | 未確定・要確認 | `verify-plan` が未回答の hole しだい（`unknown`）、または `ok` でも未確認の仮定に依存するとき |
+
+- `run` は、照会のうち最も重いもの（1 > 4 > 0）を返します。
+- `ask` は、翻訳できたときは実行した照会の終了コードを返します。
+
+### エラー
+
+エラーのときは、標準エラーに日本語のメッセージを出します。`--json` を付けたときは、標準出力にも次の JSON を出します。
+
+```json
+{ "schema": "daigo.error/1", "error": { "code": "invalid_goal", "message": "…", "exit_code": 2 } }
+```
+
+| コード | 終了コード | 内容 |
+| --- | --- | --- |
+| `usage` | 2 | コマンドや引数の誤り |
+| `invalid_input` | 2 | そのほかの入力の誤り（ファイルがない、値が不正など） |
+| `syntax_error` | 2 | `.daigo` 構文や IR の JSON の誤り |
+| `unsupported_version` | 2 | このエンジンより新しい版の IR や Receipt |
+| `invalid_kb` | 2 | 知識ベースとして解決できない（import、型、重複など） |
+| `invalid_goal` | 2 | ゴールや手順の誤り |
+| `invalid_answer` | 2 | hole への回答の誤り |
+| `exec_denied` | 2 | `--allow-exec` なしで `exec:` を使おうとした |
+| `solver_error` | 3 | clingo や z3 の失敗・時間切れ |
+| `llm_error` | 3 | LLM に接続できない、応答が読めない |
+| `external_error` | 3 | 外部データの取得の失敗・時間切れ |
+| `store_error` | 3 | ストア（SQLite）の失敗 |
+| `io_error` | 3 | ファイルの書き込みなどの失敗 |
+| `internal_error` | 3 | エンジンの不具合 |
+
+### 契約を変えるとき
+
+- `tests/run_tests.py` は、`schemas/` が実装から生成したものと一致することを確かめます。また、テスト中に出たすべての `--json` 出力をスキーマで検査し、代表的な出力を `tests/snapshots/` と比べます。
+- 出力の型を変えたら、`daigo schema --out schemas` で再生成します。代表的な出力が変わったら、`UPDATE_SNAPSHOTS=1 python3 tests/run_tests.py` で更新します。互換性を壊す変更なら版を上げます（`SCHEMA_VERSION` は `src/contract.rs`、`IR_VERSION` は `src/ir.rs`、`RECEIPT_VERSION` は `src/receipt.rs`）。
+
 ## テキスト構文
 
 文は行の先頭から書き、字下げした行は前の文の続きです。`#` からその行の終わりまではコメントです。
@@ -338,11 +413,12 @@ query plan(executed("req4")) @budget(max_steps: 3)
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、96 件。
+- **エンドツーエンド:** `tests/run_tests.py`、125 件。Python の `jsonschema` を使います。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
   - MCP（initialize、通知、tools/list、tools/call、エラー）
+  - 契約（スキーマの一致、全 `--json` 出力のスキーマ検査、スナップショット、エラーコード、終了コード、版の検査）
   - L3（台本どおりに答える偽の LLM `tests/fixtures/llm/fake_llm.py` で、差し戻し、打ち切り、範囲外、降格、回答の扱い、循環の検出、要約の照合、翻訳例の検査、Receipt の再生）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole

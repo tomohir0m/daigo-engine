@@ -1,0 +1,66 @@
+{
+  "op": "audit",
+  "result": {
+    "errors": 0,
+    "findings": [
+      {
+        "code": "lower_authority_exception",
+        "items": [
+          "ops.prod_guard.r_emergency",
+          "ops.prod_guard.r_prod_deny"
+        ],
+        "message": "ops.prod_guard.r_emergency（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+        "severity": "info"
+      },
+      {
+        "code": "lower_authority_exception",
+        "items": [
+          "ops.prod_guard.r_small_change",
+          "ops.prod_guard.r_prod_deny"
+        ],
+        "message": "ops.prod_guard.r_small_change（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+        "severity": "info"
+      },
+      {
+        "code": "possible_soft_violation",
+        "items": [
+          "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+          "fact:data.ctx.principal(\"bob\")",
+          "fact:sec.core.role(\"bob\", \"operator\")",
+          "ops.prod_guard.r_allow"
+        ],
+        "message": "回答しだいで優先制約 ops.prod_guard.c_few_prod_writes を満たしません: ops.prod_guard.c_few_prod_writes(R=\"req4\")",
+        "severity": "info"
+      },
+      {
+        "code": "time",
+        "items": [
+          "fact:sec.core.role(\"carol\", \"operator\")"
+        ],
+        "message": "2026-05-01 の時点で有効期間外の項目が 1 件あります",
+        "severity": "info"
+      },
+      {
+        "code": "unconfirmed",
+        "items": [
+          "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")"
+        ],
+        "message": "未確認の仮定: ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")（by llm、依頼文の「注文テーブル」から推定）",
+        "severity": "info"
+      }
+    ],
+    "ok": true,
+    "stats": {
+      "assumes": 1,
+      "constraints": 5,
+      "facts": 18,
+      "holes": 3,
+      "modules": 4,
+      "rules": 12
+    },
+    "status": "ok",
+    "valid_at": "2026-05-01",
+    "warnings": 0
+  },
+  "schema": "daigo.audit/1"
+}

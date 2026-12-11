@@ -4,6 +4,7 @@
 //! `max_retries` runs out, or it repeats itself. Values not found in the input become unconfirmed
 //! assumptions, and answers are applied only when the input states them literally.
 
+use crate::contract::{Code, CodeExt};
 use crate::ext::ExecPolicy;
 use crate::ir::*;
 use crate::kb::Kb;
@@ -14,6 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value as J};
 use std::collections::BTreeSet;
 use std::time::Duration;
+use schemars::JsonSchema;
 
 pub const INPUT_MODULE: &str = "l3.input";
 const OPS: [&str; 5] = ["infer", "abduce", "diagnose", "verify_plan", "plan"];
@@ -308,7 +310,7 @@ fn pred_line(p: &PredV) -> String {
 
 // ------------------------------------------------------------------ checking a draft
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct TErr {
     pub at: String,
     pub message: String,
@@ -316,7 +318,7 @@ pub struct TErr {
     pub candidates: Vec<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct FactOut {
     pub atom: String,
     /// fact / assume
@@ -326,7 +328,7 @@ pub struct FactOut {
     pub reason: Option<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct AnswerOut {
     pub hole: String,
     pub value: J,
@@ -335,7 +337,7 @@ pub struct AnswerOut {
     pub why_not_applied: Option<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct Translation {
     pub op: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -509,7 +511,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         }
     }
     // facts
-    let mut module = Module { name: INPUT_MODULE.into(), version: None, imports: vec![], exports: vec![], authorities: vec![], items: vec![] };
+    let mut module = Module::new(INPUT_MODULE);
     let mut facts = vec![];
     let mut seen = BTreeSet::new();
     for (k, f) in arr(draft, "facts").iter().enumerate() {
@@ -671,14 +673,14 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
 
 // ------------------------------------------------------------------ the loop
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Attempt {
     pub n: usize,
     pub output: J,
     pub errors: Vec<TErr>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Explanation {
     pub text: String,
     pub by: String,
@@ -687,7 +689,7 @@ pub struct Explanation {
     pub unsupported: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct AskOut {
     /// answered / unanswerable / translation_failed
     pub status: String,
@@ -760,7 +762,7 @@ pub fn translate(prog: &Program, kb: &Kb, llm: &Llm, input: &str, max_retries: u
     let mut out = AskOut { status: "translation_failed".into(), input: input.into(), llm: llm.id(), attempts: vec![], reason: None, translation: None, result: None, receipt_id: None, explanation: None };
     let mut outputs: Vec<J> = vec![];
     for n in 1..=max_retries + 1 {
-        let raw = llm.complete(&msgs, Some(&sch))?;
+        let raw = llm.complete(&msgs, Some(&sch)).code(Code::LlmError)?;
         let draft: J = match serde_json::from_str(raw.trim()) {
             Ok(j) => j,
             Err(e) => {
@@ -813,7 +815,7 @@ pub fn translate(prog: &Program, kb: &Kb, llm: &Llm, input: &str, max_retries: u
 /// that the report does not contain makes the summary rejected.
 pub fn explain(llm: &Llm, report: &str) -> Result<Explanation> {
     let sys = "次の判定結果を、利用者向けに 3 文以内の日本語で要約してください。結果に書かれていることだけを使い、新しい事実・数値・名前を加えないでください。";
-    let text = llm.complete(&[("system".into(), sys.into()), ("user".into(), report.into())], None)?.trim().to_string();
+    let text = llm.complete(&[("system".into(), sys.into()), ("user".into(), report.into())], None).code(Code::LlmError)?.trim().to_string();
     let rep = norm(report);
     let mut unsupported = vec![];
     let mut cur = String::new();

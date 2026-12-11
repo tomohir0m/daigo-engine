@@ -1,0 +1,118 @@
+{
+  "op": "verify_plan",
+  "result": {
+    "failed_at": 1,
+    "initial_violations": [],
+    "reason": "手順 1 の ops.runbook.grant_role(\"bob\", \"admin\") で絶対制約に違反します",
+    "requires_confirmation": false,
+    "status": "ok",
+    "steps": [
+      {
+        "action": "ops.runbook.grant_role",
+        "added": [
+          "sec.core.role(\"bob\", \"admin\")"
+        ],
+        "call": "ops.runbook.grant_role(\"bob\", \"admin\")",
+        "cost": 3,
+        "new_violations": [
+          {
+            "constraint": "sec.core.c_admin_mfa",
+            "instance": "sec.core.c_admin_mfa(U=\"bob\")",
+            "proof": {
+              "atom": "違反 sec.core.c_admin_mfa(\"bob\")",
+              "by": "constraint",
+              "children": [
+                {
+                  "atom": "sec.core.admin(\"bob\")",
+                  "authority": "corporate_policy",
+                  "by": "rule",
+                  "children": [
+                    {
+                      "atom": "sec.core.role(\"bob\", \"admin\")",
+                      "authority": "corporate_policy",
+                      "by": "fact",
+                      "id": "plan:1:sec.core.role(\"bob\", \"admin\")",
+                      "src": {
+                        "location": "step1 ops.runbook.grant_role(\"bob\", \"admin\")",
+                        "source_id": "plan"
+                      }
+                    }
+                  ],
+                  "id": "sec.core.r_admin",
+                  "priority": 0,
+                  "src": {
+                    "location": "L8",
+                    "source_id": "iam_policy.md"
+                  }
+                }
+              ],
+              "id": "sec.core.c_admin_mfa",
+              "src": {
+                "location": "A.9.4.2",
+                "source_id": "ISMS.md"
+              },
+              "unless_absent": [
+                "sec.core.mfa_enabled(\"bob\")"
+              ]
+            },
+            "truth": "true"
+          }
+        ],
+        "pre": "true",
+        "proof": {
+          "atom": "__pre.ops.runbook.grant_role(\"bob\", \"admin\")",
+          "authority": "statutory",
+          "by": "rule",
+          "children": [
+            {
+              "atom": "sec.core.user(\"bob\")",
+              "authority": "statutory",
+              "by": "bridge",
+              "children": [
+                {
+                  "atom": "data.ctx.principal(\"bob\")",
+                  "authority": "fact",
+                  "by": "fact",
+                  "id": "fact:data.ctx.principal(\"bob\")",
+                  "src": {
+                    "location": "users/bob",
+                    "source_id": "idp"
+                  }
+                }
+              ],
+              "id": "data.ctx.bridge1_l2r",
+              "priority": 0
+            },
+            {
+              "atom": "ops.runbook.role_kind(\"admin\")",
+              "authority": "fact",
+              "by": "fact",
+              "id": "fact:ops.runbook.role_kind(\"admin\")"
+            }
+          ],
+          "id": "ops.runbook.grant_role.pre",
+          "priority": 0,
+          "src": {
+            "location": "L80",
+            "source_id": "runbook.md"
+          },
+          "unless_absent": [
+            "sec.core.role(\"bob\", \"admin\")"
+          ]
+        },
+        "removed": [],
+        "requires_confirmation": false,
+        "resolved_violations": [],
+        "step": 1
+      }
+    ],
+    "total_cost": 3,
+    "unanswered_holes": [
+      "?change_rows",
+      "?has_incident",
+      "?oncall_ok"
+    ],
+    "verdict": "ng"
+  },
+  "schema": "daigo.verify_plan/1"
+}

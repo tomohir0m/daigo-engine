@@ -8,8 +8,10 @@ use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use schemars::JsonSchema;
+use crate::contract::Code;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FetchRecord {
     pub predicate: String,
     /// bound arguments of the lookup; null = unbound
@@ -37,7 +39,7 @@ impl ExecPolicy {
     /// Runs `sh -c cmd` with JSON on stdin; returns stdout.
     pub fn run(&self, what: &str, cmd: &str, input: &[u8], env: &[(&str, &str)]) -> Result<Vec<u8>> {
         if !self.allow {
-            bail!("{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
+            bail_code!(Code::ExecDenied, "{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
         }
         let mut c = std::process::Command::new("sh");
         c.arg("-c").arg(cmd);
@@ -45,10 +47,10 @@ impl ExecPolicy {
             c.env(k, v);
         }
         let out = run_limited(c, input, Some(std::time::Duration::from_millis(self.timeout_ms)), self.max_output)
-            .map_err(|e| anyhow!("{what}: コマンドを実行できません: {e}"))?
-            .ok_or_else(|| anyhow!("{what}: コマンドが {} ms で終わりませんでした", self.timeout_ms))?;
+            .map_err(|e| err_code!(Code::ExternalError, "{what}: コマンドを実行できません: {e}"))?
+            .ok_or_else(|| err_code!(Code::ExternalError, "{what}: コマンドが {} ms で終わりませんでした", self.timeout_ms))?;
         if !out.status.success() {
-            bail!("{what}: コマンドが失敗しました（{}）: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+            bail_code!(Code::ExternalError, "{what}: コマンドが失敗しました（{}）: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(out.stdout)
     }
@@ -59,7 +61,7 @@ struct Inner {
     rows: Vec<(String, Box<[V]>, u32)>,
     fetches: Vec<FetchRecord>,
     files: HashMap<String, serde_json::Value>,
-    error: Option<String>,
+    error: Option<(Code, String)>,
 }
 
 pub struct Ext {
@@ -111,8 +113,8 @@ impl Ext {
         self.inner.lock().unwrap().fetches.clone()
     }
 
-    pub fn take_error(&self) -> Option<String> {
-        self.inner.lock().unwrap().error.take()
+    pub fn take_error(&self) -> Option<anyhow::Error> {
+        self.inner.lock().unwrap().error.take().map(|(c, m)| crate::contract::coded(c, m))
     }
 
     pub fn row(&self, id: u32) -> (String, Box<[V]>, FetchRecord) {
@@ -128,7 +130,9 @@ impl Ext {
             Err(e) => {
                 let mut g = self.inner.lock().unwrap();
                 if g.error.is_none() {
-                    g.error = Some(e.to_string());
+                    let (c, m) = crate::contract::classify(&e);
+                    // failures to read external data are runtime errors unless already more specific
+                    g.error = Some((if c == Code::InvalidInput { Code::ExternalError } else { c }, m));
                 }
                 vec![]
             }

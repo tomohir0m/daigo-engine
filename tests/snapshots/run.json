@@ -1,0 +1,1034 @@
+{
+  "result": {
+    "results": [
+      {
+        "op": "audit",
+        "result": {
+          "errors": 0,
+          "findings": [
+            {
+              "code": "lower_authority_exception",
+              "items": [
+                "ops.prod_guard.r_emergency",
+                "ops.prod_guard.r_prod_deny"
+              ],
+              "message": "ops.prod_guard.r_emergency（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+              "severity": "info"
+            },
+            {
+              "code": "lower_authority_exception",
+              "items": [
+                "ops.prod_guard.r_small_change",
+                "ops.prod_guard.r_prod_deny"
+              ],
+              "message": "ops.prod_guard.r_small_change（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+              "severity": "info"
+            },
+            {
+              "code": "possible_soft_violation",
+              "items": [
+                "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                "fact:data.ctx.principal(\"bob\")",
+                "fact:sec.core.role(\"bob\", \"operator\")",
+                "ops.prod_guard.r_allow"
+              ],
+              "message": "回答しだいで優先制約 ops.prod_guard.c_few_prod_writes を満たしません: ops.prod_guard.c_few_prod_writes(R=\"req4\")",
+              "severity": "info"
+            },
+            {
+              "code": "time",
+              "items": [
+                "fact:sec.core.role(\"carol\", \"operator\")"
+              ],
+              "message": "2026-05-01 の時点で有効期間外の項目が 1 件あります",
+              "severity": "info"
+            },
+            {
+              "code": "unconfirmed",
+              "items": [
+                "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")"
+              ],
+              "message": "未確認の仮定: ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")（by llm、依頼文の「注文テーブル」から推定）",
+              "severity": "info"
+            }
+          ],
+          "ok": true,
+          "stats": {
+            "assumes": 1,
+            "constraints": 5,
+            "facts": 18,
+            "holes": 3,
+            "modules": 5,
+            "rules": 12
+          },
+          "status": "ok",
+          "valid_at": "2026-05-01",
+          "warnings": 0
+        },
+        "schema": "daigo.audit/1"
+      },
+      {
+        "op": "infer",
+        "result": {
+          "backend": "datalog",
+          "excluded_by_time": [
+            "fact:sec.core.role(\"carol\", \"operator\")"
+          ],
+          "goal": "ops.prod_guard.deny(\"req1\")",
+          "holds": "true",
+          "rows": [
+            {
+              "instance": "ops.prod_guard.deny(\"req1\")",
+              "proof": {
+                "atom": "ops.prod_guard.deny(\"req1\")",
+                "authority": "corporate_policy",
+                "by": "rule",
+                "children": [
+                  {
+                    "atom": "ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+                    "authority": "fact",
+                    "by": "fact",
+                    "id": "fact:ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+                    "src": {
+                      "location": "#1",
+                      "source_id": "ctx:request"
+                    }
+                  }
+                ],
+                "id": "ops.prod_guard.r_prod_deny",
+                "priority": 10,
+                "src": {
+                  "location": "L12",
+                  "source_id": "policy.md"
+                },
+                "unless_absent": [
+                  "ops.prod_guard.allow_emergency(\"req1\")"
+                ]
+              },
+              "requires_confirmation": false,
+              "truth": "true"
+            }
+          ],
+          "status": "ok",
+          "unanswered_holes": [
+            "?change_rows",
+            "?has_incident",
+            "?oncall_ok"
+          ],
+          "violations": [
+            {
+              "constraint": "ops.prod_guard.c_few_prod_writes",
+              "hard": false,
+              "instance": "ops.prod_guard.c_few_prod_writes(R=\"req4\")",
+              "proof": {
+                "atom": "違反 ops.prod_guard.c_few_prod_writes(\"req4\")",
+                "by": "constraint",
+                "children": [
+                  {
+                    "atom": "ops.prod_guard.allow(\"req4\")",
+                    "authority": "corporate_policy",
+                    "by": "rule",
+                    "children": [
+                      {
+                        "atom": "ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                        "by": "assume",
+                        "confirmed": false,
+                        "id": "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                        "reason": "依頼文の「注文テーブル」から推定",
+                        "via": "by llm"
+                      },
+                      {
+                        "atom": "sec.core.user(\"bob\")",
+                        "authority": "statutory",
+                        "by": "bridge",
+                        "children": [
+                          {
+                            "atom": "data.ctx.principal(\"bob\")",
+                            "authority": "fact",
+                            "by": "fact",
+                            "id": "fact:data.ctx.principal(\"bob\")",
+                            "src": {
+                              "location": "users/bob",
+                              "source_id": "idp"
+                            }
+                          }
+                        ],
+                        "id": "data.ctx.bridge1_l2r",
+                        "priority": 0
+                      },
+                      {
+                        "atom": "sec.core.role(\"bob\", \"operator\")",
+                        "authority": "fact",
+                        "by": "fact",
+                        "id": "fact:sec.core.role(\"bob\", \"operator\")",
+                        "src": {
+                          "location": "roles#31",
+                          "source_id": "hr_db"
+                        }
+                      }
+                    ],
+                    "id": "ops.prod_guard.r_allow",
+                    "priority": 5,
+                    "src": {
+                      "location": "L5",
+                      "source_id": "policy.md"
+                    },
+                    "unless_absent": [
+                      "ops.prod_guard.deny(\"req4\")",
+                      "ops.prod_guard.hard_block(\"req4\")"
+                    ]
+                  },
+                  {
+                    "atom": "ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                    "by": "assume",
+                    "confirmed": false,
+                    "id": "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                    "reason": "依頼文の「注文テーブル」から推定",
+                    "via": "by llm"
+                  }
+                ],
+                "id": "ops.prod_guard.c_few_prod_writes",
+                "src": {
+                  "location": "L50",
+                  "source_id": "policy.md"
+                }
+              },
+              "requires_confirmation": false,
+              "truth": "unknown",
+              "weight": 2
+            }
+          ]
+        },
+        "schema": "daigo.infer/1"
+      },
+      {
+        "op": "abduce",
+        "result": {
+          "branches": [
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "false",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "false",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "true",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "true",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "false",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "false",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "true",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "true",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            }
+          ],
+          "determined": false,
+          "goal": "ops.prod_guard.allow(\"req4\")",
+          "questions": [
+            {
+              "classes": [
+                "?change_rows <= 100",
+                "?change_rows > 100"
+              ],
+              "cost": 1,
+              "hole": "?change_rows",
+              "prompt": "変更する行数はいくつですか？",
+              "ty": "ops.prod_guard.row_count"
+            },
+            {
+              "classes": [
+                "true",
+                "false"
+              ],
+              "cost": 1,
+              "hole": "?has_incident",
+              "prompt": "有効な緊急障害インシデント番号はありますか？",
+              "ty": "bool"
+            },
+            {
+              "classes": [
+                "true",
+                "false"
+              ],
+              "cost": 2,
+              "hole": "?oncall_ok",
+              "prompt": "オンコール責任者の承認は得ていますか？",
+              "ty": "bool"
+            }
+          ],
+          "resolved": {},
+          "smt_checks": 15,
+          "status": "ok",
+          "tree": {
+            "branches": [
+              {
+                "answer": "?change_rows <= 100",
+                "example": "0",
+                "next": {
+                  "node": "outcome",
+                  "outcome": {
+                    "goal_holds": true,
+                    "instances": [
+                      "ops.prod_guard.allow(\"req4\")"
+                    ],
+                    "requires_confirmation": true,
+                    "violations": []
+                  }
+                }
+              },
+              {
+                "answer": "?change_rows > 100",
+                "example": "101",
+                "next": {
+                  "branches": [
+                    {
+                      "answer": "true",
+                      "example": "true",
+                      "next": {
+                        "branches": [
+                          {
+                            "answer": "true",
+                            "example": "true",
+                            "next": {
+                              "node": "outcome",
+                              "outcome": {
+                                "goal_holds": true,
+                                "instances": [
+                                  "ops.prod_guard.allow(\"req4\")"
+                                ],
+                                "requires_confirmation": true,
+                                "violations": []
+                              }
+                            }
+                          },
+                          {
+                            "answer": "false",
+                            "example": "false",
+                            "next": {
+                              "node": "outcome",
+                              "outcome": {
+                                "goal_holds": false,
+                                "instances": [],
+                                "requires_confirmation": false,
+                                "violations": []
+                              }
+                            }
+                          }
+                        ],
+                        "cost": 2,
+                        "hole": "?oncall_ok",
+                        "node": "ask"
+                      }
+                    },
+                    {
+                      "answer": "false",
+                      "example": "false",
+                      "next": {
+                        "node": "outcome",
+                        "outcome": {
+                          "goal_holds": false,
+                          "instances": [],
+                          "requires_confirmation": false,
+                          "violations": []
+                        }
+                      }
+                    }
+                  ],
+                  "cost": 1,
+                  "hole": "?has_incident",
+                  "node": "ask"
+                }
+              }
+            ],
+            "cost": 1,
+            "hole": "?change_rows",
+            "node": "ask"
+          },
+          "unneeded": [],
+          "worst_case_cost": 4
+        },
+        "schema": "daigo.abduce/1"
+      },
+      {
+        "op": "abduce",
+        "result": {
+          "branches": [
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "false",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "false",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "true",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows <= 100",
+                "?has_incident": "true",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "false",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "false",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "true",
+                "?oncall_ok": "false"
+              },
+              "outcome": {
+                "goal_holds": false,
+                "instances": [],
+                "requires_confirmation": false,
+                "violations": []
+              }
+            },
+            {
+              "answers": {
+                "?change_rows": "?change_rows > 100",
+                "?has_incident": "true",
+                "?oncall_ok": "true"
+              },
+              "outcome": {
+                "goal_holds": true,
+                "instances": [
+                  "ops.prod_guard.allow(\"req4\")"
+                ],
+                "requires_confirmation": true,
+                "violations": []
+              }
+            }
+          ],
+          "determined": false,
+          "goal": "ops.prod_guard.allow(\"req4\")",
+          "questions": [
+            {
+              "classes": [
+                "?change_rows <= 100",
+                "?change_rows > 100"
+              ],
+              "cost": 1,
+              "hole": "?change_rows",
+              "prompt": "変更する行数はいくつですか？",
+              "ty": "ops.prod_guard.row_count"
+            },
+            {
+              "classes": [
+                "true",
+                "false"
+              ],
+              "cost": 1,
+              "hole": "?has_incident",
+              "prompt": "有効な緊急障害インシデント番号はありますか？",
+              "ty": "bool"
+            },
+            {
+              "classes": [
+                "true",
+                "false"
+              ],
+              "cost": 2,
+              "hole": "?oncall_ok",
+              "prompt": "オンコール責任者の承認は得ていますか？",
+              "ty": "bool"
+            }
+          ],
+          "resolved": {},
+          "smt_checks": 15,
+          "status": "ok",
+          "tree": {
+            "branches": [
+              {
+                "answer": "?change_rows <= 100",
+                "example": "0",
+                "next": {
+                  "node": "outcome",
+                  "outcome": {
+                    "goal_holds": true,
+                    "instances": [
+                      "ops.prod_guard.allow(\"req4\")"
+                    ],
+                    "requires_confirmation": true,
+                    "violations": []
+                  }
+                }
+              },
+              {
+                "answer": "?change_rows > 100",
+                "example": "101",
+                "next": {
+                  "branches": [
+                    {
+                      "answer": "true",
+                      "example": "true",
+                      "next": {
+                        "branches": [
+                          {
+                            "answer": "true",
+                            "example": "true",
+                            "next": {
+                              "node": "outcome",
+                              "outcome": {
+                                "goal_holds": true,
+                                "instances": [
+                                  "ops.prod_guard.allow(\"req4\")"
+                                ],
+                                "requires_confirmation": true,
+                                "violations": []
+                              }
+                            }
+                          },
+                          {
+                            "answer": "false",
+                            "example": "false",
+                            "next": {
+                              "node": "outcome",
+                              "outcome": {
+                                "goal_holds": false,
+                                "instances": [],
+                                "requires_confirmation": false,
+                                "violations": []
+                              }
+                            }
+                          }
+                        ],
+                        "cost": 2,
+                        "hole": "?oncall_ok",
+                        "node": "ask"
+                      }
+                    },
+                    {
+                      "answer": "false",
+                      "example": "false",
+                      "next": {
+                        "node": "outcome",
+                        "outcome": {
+                          "goal_holds": false,
+                          "instances": [],
+                          "requires_confirmation": false,
+                          "violations": []
+                        }
+                      }
+                    }
+                  ],
+                  "cost": 1,
+                  "hole": "?has_incident",
+                  "node": "ask"
+                }
+              }
+            ],
+            "cost": 1,
+            "hole": "?change_rows",
+            "node": "ask"
+          },
+          "unneeded": [],
+          "worst_case_cost": 4
+        },
+        "schema": "daigo.abduce/1"
+      },
+      {
+        "op": "diagnose",
+        "result": {
+          "conflicts": [],
+          "consistent": true,
+          "corrections": [],
+          "goal": {
+            "corrections": [],
+            "goal": "ops.prod_guard.allow(\"req1\")",
+            "holds": "false",
+            "removal_insufficient": true,
+            "why_not": [
+              {
+                "blockers": [
+                  {
+                    "atom": "ops.prod_guard.deny(\"req1\")",
+                    "authority": "corporate_policy",
+                    "by": "rule",
+                    "children": [
+                      {
+                        "atom": "ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+                        "authority": "fact",
+                        "by": "fact",
+                        "id": "fact:ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+                        "src": {
+                          "location": "#1",
+                          "source_id": "ctx:request"
+                        }
+                      }
+                    ],
+                    "id": "ops.prod_guard.r_prod_deny",
+                    "priority": 10,
+                    "src": {
+                      "location": "L12",
+                      "source_id": "policy.md"
+                    },
+                    "unless_absent": [
+                      "ops.prod_guard.allow_emergency(\"req1\")"
+                    ]
+                  }
+                ],
+                "reason": "例外（unless）が成り立っています",
+                "rule": "ops.prod_guard.r_allow",
+                "stopped_at": "unless ops.prod_guard.deny(\"req1\")"
+              }
+            ]
+          },
+          "soft_violations": [],
+          "status": "ok",
+          "unanswered_holes": [
+            "?change_rows",
+            "?has_incident",
+            "?oncall_ok"
+          ]
+        },
+        "schema": "daigo.diagnose/1"
+      },
+      {
+        "op": "verify_plan",
+        "result": {
+          "failed_at": 1,
+          "initial_violations": [],
+          "reason": "手順 1 の ops.runbook.grant_role(\"bob\", \"admin\") で絶対制約に違反します",
+          "requires_confirmation": false,
+          "status": "ok",
+          "steps": [
+            {
+              "action": "ops.runbook.grant_role",
+              "added": [
+                "sec.core.role(\"bob\", \"admin\")"
+              ],
+              "call": "ops.runbook.grant_role(\"bob\", \"admin\")",
+              "cost": 3,
+              "new_violations": [
+                {
+                  "constraint": "sec.core.c_admin_mfa",
+                  "instance": "sec.core.c_admin_mfa(U=\"bob\")",
+                  "proof": {
+                    "atom": "違反 sec.core.c_admin_mfa(\"bob\")",
+                    "by": "constraint",
+                    "children": [
+                      {
+                        "atom": "sec.core.admin(\"bob\")",
+                        "authority": "corporate_policy",
+                        "by": "rule",
+                        "children": [
+                          {
+                            "atom": "sec.core.role(\"bob\", \"admin\")",
+                            "authority": "corporate_policy",
+                            "by": "fact",
+                            "id": "plan:1:sec.core.role(\"bob\", \"admin\")",
+                            "src": {
+                              "location": "step1 ops.runbook.grant_role(\"bob\", \"admin\")",
+                              "source_id": "plan"
+                            }
+                          }
+                        ],
+                        "id": "sec.core.r_admin",
+                        "priority": 0,
+                        "src": {
+                          "location": "L8",
+                          "source_id": "iam_policy.md"
+                        }
+                      }
+                    ],
+                    "id": "sec.core.c_admin_mfa",
+                    "src": {
+                      "location": "A.9.4.2",
+                      "source_id": "ISMS.md"
+                    },
+                    "unless_absent": [
+                      "sec.core.mfa_enabled(\"bob\")"
+                    ]
+                  },
+                  "truth": "true"
+                }
+              ],
+              "pre": "true",
+              "proof": {
+                "atom": "__pre.ops.runbook.grant_role(\"bob\", \"admin\")",
+                "authority": "statutory",
+                "by": "rule",
+                "children": [
+                  {
+                    "atom": "sec.core.user(\"bob\")",
+                    "authority": "statutory",
+                    "by": "bridge",
+                    "children": [
+                      {
+                        "atom": "data.ctx.principal(\"bob\")",
+                        "authority": "fact",
+                        "by": "fact",
+                        "id": "fact:data.ctx.principal(\"bob\")",
+                        "src": {
+                          "location": "users/bob",
+                          "source_id": "idp"
+                        }
+                      }
+                    ],
+                    "id": "data.ctx.bridge1_l2r",
+                    "priority": 0
+                  },
+                  {
+                    "atom": "ops.runbook.role_kind(\"admin\")",
+                    "authority": "fact",
+                    "by": "fact",
+                    "id": "fact:ops.runbook.role_kind(\"admin\")"
+                  }
+                ],
+                "id": "ops.runbook.grant_role.pre",
+                "priority": 0,
+                "src": {
+                  "location": "L80",
+                  "source_id": "runbook.md"
+                },
+                "unless_absent": [
+                  "sec.core.role(\"bob\", \"admin\")"
+                ]
+              },
+              "removed": [],
+              "requires_confirmation": false,
+              "resolved_violations": [],
+              "step": 1
+            }
+          ],
+          "total_cost": 3,
+          "unanswered_holes": [
+            "?change_rows",
+            "?has_incident",
+            "?oncall_ok"
+          ],
+          "verdict": "ng"
+        },
+        "schema": "daigo.verify_plan/1"
+      },
+      {
+        "op": "plan",
+        "result": {
+          "cost": 4,
+          "explored": 100,
+          "found": true,
+          "goal": "sec.core.admin(\"bob\")",
+          "status": "ok",
+          "steps": [
+            "ops.runbook.enable_mfa(\"bob\")",
+            "ops.runbook.grant_role(\"bob\", \"admin\")"
+          ],
+          "trace": {
+            "goal": {
+              "goal": "sec.core.admin(\"bob\")",
+              "holds": "true",
+              "proof": {
+                "atom": "sec.core.admin(\"bob\")",
+                "authority": "corporate_policy",
+                "by": "rule",
+                "children": [
+                  {
+                    "atom": "sec.core.role(\"bob\", \"admin\")",
+                    "authority": "corporate_policy",
+                    "by": "fact",
+                    "id": "plan:2:sec.core.role(\"bob\", \"admin\")",
+                    "src": {
+                      "location": "step2 ops.runbook.grant_role(\"bob\", \"admin\")",
+                      "source_id": "plan"
+                    }
+                  }
+                ],
+                "id": "sec.core.r_admin",
+                "priority": 0,
+                "src": {
+                  "location": "L8",
+                  "source_id": "iam_policy.md"
+                }
+              }
+            },
+            "initial_violations": [],
+            "requires_confirmation": false,
+            "status": "ok",
+            "steps": [
+              {
+                "action": "ops.runbook.enable_mfa",
+                "added": [
+                  "sec.core.mfa_enabled(\"bob\")"
+                ],
+                "call": "ops.runbook.enable_mfa(\"bob\")",
+                "cost": 1,
+                "new_violations": [],
+                "pre": "true",
+                "proof": {
+                  "atom": "__pre.ops.runbook.enable_mfa(\"bob\")",
+                  "authority": "statutory",
+                  "by": "rule",
+                  "children": [
+                    {
+                      "atom": "sec.core.user(\"bob\")",
+                      "authority": "statutory",
+                      "by": "bridge",
+                      "children": [
+                        {
+                          "atom": "data.ctx.principal(\"bob\")",
+                          "authority": "fact",
+                          "by": "fact",
+                          "id": "fact:data.ctx.principal(\"bob\")",
+                          "src": {
+                            "location": "users/bob",
+                            "source_id": "idp"
+                          }
+                        }
+                      ],
+                      "id": "data.ctx.bridge1_l2r",
+                      "priority": 0
+                    }
+                  ],
+                  "id": "ops.runbook.enable_mfa.pre",
+                  "priority": 0,
+                  "src": {
+                    "location": "L70",
+                    "source_id": "runbook.md"
+                  },
+                  "unless_absent": [
+                    "sec.core.mfa_enabled(\"bob\")"
+                  ]
+                },
+                "removed": [],
+                "requires_confirmation": false,
+                "resolved_violations": [],
+                "step": 1
+              },
+              {
+                "action": "ops.runbook.grant_role",
+                "added": [
+                  "sec.core.role(\"bob\", \"admin\")"
+                ],
+                "call": "ops.runbook.grant_role(\"bob\", \"admin\")",
+                "cost": 3,
+                "new_violations": [],
+                "pre": "true",
+                "proof": {
+                  "atom": "__pre.ops.runbook.grant_role(\"bob\", \"admin\")",
+                  "authority": "statutory",
+                  "by": "rule",
+                  "children": [
+                    {
+                      "atom": "sec.core.user(\"bob\")",
+                      "authority": "statutory",
+                      "by": "bridge",
+                      "children": [
+                        {
+                          "atom": "data.ctx.principal(\"bob\")",
+                          "authority": "fact",
+                          "by": "fact",
+                          "id": "fact:data.ctx.principal(\"bob\")",
+                          "src": {
+                            "location": "users/bob",
+                            "source_id": "idp"
+                          }
+                        }
+                      ],
+                      "id": "data.ctx.bridge1_l2r",
+                      "priority": 0
+                    },
+                    {
+                      "atom": "ops.runbook.role_kind(\"admin\")",
+                      "authority": "fact",
+                      "by": "fact",
+                      "id": "fact:ops.runbook.role_kind(\"admin\")"
+                    }
+                  ],
+                  "id": "ops.runbook.grant_role.pre",
+                  "priority": 0,
+                  "src": {
+                    "location": "L80",
+                    "source_id": "runbook.md"
+                  },
+                  "unless_absent": [
+                    "sec.core.role(\"bob\", \"admin\")"
+                  ]
+                },
+                "removed": [],
+                "requires_confirmation": false,
+                "resolved_violations": [],
+                "step": 2
+              }
+            ],
+            "total_cost": 4,
+            "unanswered_holes": [
+              "?change_rows",
+              "?has_incident",
+              "?oncall_ok"
+            ],
+            "verdict": "ok"
+          }
+        },
+        "schema": "daigo.plan/1"
+      }
+    ]
+  },
+  "schema": "daigo.run/1"
+}

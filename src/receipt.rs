@@ -10,6 +10,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use schemars::JsonSchema;
+use crate::contract::{coded, Code, CodeExt};
 
 pub const ENGINE_VERSION: &str = concat!("daigo-", env!("CARGO_PKG_VERSION"));
 
@@ -29,7 +31,7 @@ pub fn execute(s: &Session, prog: &Program, op: QueryOp, target: Option<&Atom>, 
     })
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct QueryRecord {
     pub op: QueryOp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,15 +45,24 @@ pub struct QueryRecord {
     pub steps: Vec<Atom>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct ResultSummary {
     pub status: String,
     pub decision: String,
     pub depends_on_unconfirmed_assumptions: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+pub const RECEIPT_VERSION: u32 = 1;
+
+fn receipt_version_1() -> u32 {
+    1
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Receipt {
+    /// Receipt format version (`RECEIPT_VERSION`)
+    #[serde(default = "receipt_version_1")]
+    pub receipt_version: u32,
     pub receipt_id: String,
     pub engine_version: String,
     pub solver_versions: BTreeMap<String, String>,
@@ -210,6 +221,7 @@ impl StateDir {
         let p = self.snapshot_path(hash);
         let bytes = std::fs::read(&p).map_err(|e| anyhow!("スナップショット {} を読めません: {e}", p.display()))?;
         let prog: Program = serde_json::from_slice(&bytes)?;
+        prog.check_version()?;
         if hash_json(&prog) != hash {
             bail!("スナップショットのハッシュが一致しません（改ざんの可能性）");
         }
@@ -240,6 +252,7 @@ pub fn make_receipt(state: &StateDir, prog: &Program, s: &Session, q: QueryRecor
     let query_ir_hash = hash_json(&q);
     let id_src = format!("{snapshot_hash}|{query_ir_hash}|{}|{}|{result_hash}", hash_json(&s.answers), hash_json(&fetches));
     let mut r = Receipt {
+        receipt_version: RECEIPT_VERSION,
         receipt_id: format!("rcpt_{}", &sha256_hex(id_src.as_bytes())[..24]),
         engine_version: ENGINE_VERSION.into(),
         solver_versions: solvers,
@@ -264,7 +277,7 @@ pub fn make_receipt(state: &StateDir, prog: &Program, s: &Session, q: QueryRecor
     Ok(r)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct ReplayOut {
     pub receipt_id: String,
     pub snapshot_ok: bool,
@@ -301,7 +314,10 @@ fn check_signature(r: &Receipt, trust: &Trust) -> String {
 }
 
 pub fn replay(state: &StateDir, path: &Path, trust: &Trust) -> Result<(ReplayOut, serde_json::Value)> {
-    let r: Receipt = serde_json::from_slice(&std::fs::read(path).map_err(|e| anyhow!("{} を読めません: {e}", path.display()))?)?;
+    let r: Receipt = serde_json::from_slice(&std::fs::read(path).map_err(|e| anyhow!("{} を読めません: {e}", path.display()))?).code(Code::InvalidInput)?;
+    if r.receipt_version > RECEIPT_VERSION {
+        return Err(coded(Code::UnsupportedVersion, format!("Receipt の形式は版 {} です（このエンジンは {} まで）", r.receipt_version, RECEIPT_VERSION)));
+    }
     let signature = check_signature(&r, trust);
     let reason = match signature.as_str() {
         "invalid" => Some("署名が内容と一致しません".to_string()),
@@ -310,7 +326,7 @@ pub fn replay(state: &StateDir, path: &Path, trust: &Trust) -> Result<(ReplayOut
         _ => None,
     };
     let prog = state.load_snapshot(&r.snapshot_hash)?;
-    let kb: Kb = resolve(&prog)?;
+    let kb: Kb = resolve(&prog).code(Code::InvalidKb)?;
     let mut s = Session::new(&kb, r.answers.clone(), Some(&r.query.valid_at), Some(r.external_fetches.clone()), r.query.budget.clone())?;
     s.frozen_resolved = Some(r.resolved_holes.clone());
     let result = execute(&s, &prog, r.query.op, r.query.target.as_ref(), &r.query.steps)?;

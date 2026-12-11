@@ -1,8 +1,9 @@
 //! Daigo IR v1: canonical AST (JSON) shared by the text syntax and the kernel.
 
 use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Value {
     Int(i64),
@@ -12,7 +13,7 @@ pub enum Value {
     Date(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArithOp {
     Add,
@@ -20,7 +21,7 @@ pub enum ArithOp {
     Mul,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CmpOp {
     Eq,
@@ -64,7 +65,7 @@ impl ArithOp {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Term {
     Var { name: String },
@@ -73,20 +74,20 @@ pub enum Term {
     Arith { op: ArithOp, l: Box<Term>, r: Box<Term> },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Atom {
     pub pred: String,
     pub args: Vec<Term>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Lit {
     Atom { atom: Atom },
     Cmp { op: CmpOp, l: Term, r: Term },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     pub source_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,7 +96,7 @@ pub struct Source {
     pub license: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Validity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -104,7 +105,7 @@ pub struct Validity {
 }
 
 /// Provenance and time attached to facts, rules, constraints and assumptions.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<Source>,
@@ -123,7 +124,7 @@ impl Meta {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TypeKind {
     Bool,
@@ -145,25 +146,25 @@ pub enum TypeKind {
     Enum { values: Vec<String> },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TypeDecl {
     pub name: String,
     pub def: TypeKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Param {
     pub name: String,
     pub ty: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PredDecl {
     pub name: String,
     pub params: Vec<Param>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExternalDecl {
     pub name: String,
     pub params: Vec<Param>,
@@ -172,7 +173,7 @@ pub struct ExternalDecl {
     pub ttl: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Fact {
     pub atom: Atom,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,7 +182,7 @@ pub struct Fact {
     pub meta: Meta,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Rule {
     pub id: String,
     #[serde(default)]
@@ -199,7 +200,7 @@ pub struct Rule {
     pub meta: Meta,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Check {
     Forbid { body: Vec<Lit> },
@@ -210,7 +211,7 @@ pub enum Check {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Constraint {
     pub id: String,
     pub hard: bool,
@@ -225,7 +226,7 @@ pub struct Constraint {
     pub meta: Meta,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Assume {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -238,7 +239,7 @@ pub struct Assume {
     pub meta: Meta,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HoleDecl {
     pub name: String,
     pub ty: String,
@@ -254,7 +255,7 @@ fn one() -> i64 {
     1
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Bridge {
     pub left: Atom,
     pub right: Atom,
@@ -262,7 +263,7 @@ pub struct Bridge {
 
 /// State transition: when `pre` holds (and no `unless` clause does), remove `del` and add `add`.
 /// Every variable of `add` / `del` must be a parameter; every parameter must appear in `pre`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Action {
     pub name: String,
     #[serde(default)]
@@ -285,7 +286,7 @@ pub struct Action {
     pub meta: Meta,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QueryOp {
     Audit,
@@ -309,7 +310,7 @@ impl QueryOp {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Budget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
@@ -326,7 +327,7 @@ impl Budget {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AsOf {
     /// valid time (date)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -342,7 +343,7 @@ impl AsOf {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Query {
     pub op: QueryOp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,7 +357,7 @@ pub struct Query {
     pub steps: Vec<Atom>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum Item {
     Type(TypeDecl),
@@ -372,7 +373,7 @@ pub enum Item {
     Query(Query),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Import {
     pub module: String,
     pub alias: String,
@@ -380,8 +381,11 @@ pub struct Import {
     pub version: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Module {
+    /// IR format version (written by this engine: `IR_VERSION`)
+    #[serde(default = "ir_version_1")]
+    pub ir_version: u32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -396,9 +400,16 @@ pub struct Module {
     pub items: Vec<Item>,
 }
 
+pub const IR_VERSION: u32 = 1;
+
+fn ir_version_1() -> u32 {
+    1
+}
+
 impl Module {
     pub fn new(name: &str) -> Module {
         Module {
+            ir_version: IR_VERSION,
             name: name.to_string(),
             version: None,
             imports: vec![],
@@ -410,12 +421,22 @@ impl Module {
 }
 
 /// A whole knowledge base: modules sorted by name.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Program {
     pub modules: Vec<Module>,
 }
 
 impl Program {
+    /// Refuses IR written by a newer engine.
+    pub fn check_version(&self) -> anyhow::Result<()> {
+        for m in &self.modules {
+            if m.ir_version > IR_VERSION {
+                return Err(crate::contract::coded(crate::contract::Code::UnsupportedVersion, format!("モジュール {} の IR は版 {} です（このエンジンは {} まで）", m.name, m.ir_version, IR_VERSION)));
+            }
+        }
+        Ok(())
+    }
+
     pub fn normalize(&mut self) {
         self.modules.sort_by(|a, b| a.name.cmp(&b.name));
     }

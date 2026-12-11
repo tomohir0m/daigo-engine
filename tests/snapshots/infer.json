@@ -1,0 +1,134 @@
+{
+  "op": "infer",
+  "result": {
+    "backend": "datalog",
+    "excluded_by_time": [
+      "fact:sec.core.role(\"carol\", \"operator\")"
+    ],
+    "goal": "ops.prod_guard.deny(\"req1\")",
+    "holds": "true",
+    "rows": [
+      {
+        "instance": "ops.prod_guard.deny(\"req1\")",
+        "proof": {
+          "atom": "ops.prod_guard.deny(\"req1\")",
+          "authority": "corporate_policy",
+          "by": "rule",
+          "children": [
+            {
+              "atom": "ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+              "authority": "fact",
+              "by": "fact",
+              "id": "fact:ops.prod_guard.request(\"req1\", \"bob\", \"write\", \"prod\", \"users_tbl\")",
+              "src": {
+                "location": "#1",
+                "source_id": "ctx:request"
+              }
+            }
+          ],
+          "id": "ops.prod_guard.r_prod_deny",
+          "priority": 10,
+          "src": {
+            "location": "L12",
+            "source_id": "policy.md"
+          },
+          "unless_absent": [
+            "ops.prod_guard.allow_emergency(\"req1\")"
+          ]
+        },
+        "requires_confirmation": false,
+        "truth": "true"
+      }
+    ],
+    "status": "ok",
+    "unanswered_holes": [
+      "?change_rows",
+      "?has_incident",
+      "?oncall_ok"
+    ],
+    "violations": [
+      {
+        "constraint": "ops.prod_guard.c_few_prod_writes",
+        "hard": false,
+        "instance": "ops.prod_guard.c_few_prod_writes(R=\"req4\")",
+        "proof": {
+          "atom": "違反 ops.prod_guard.c_few_prod_writes(\"req4\")",
+          "by": "constraint",
+          "children": [
+            {
+              "atom": "ops.prod_guard.allow(\"req4\")",
+              "authority": "corporate_policy",
+              "by": "rule",
+              "children": [
+                {
+                  "atom": "ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                  "by": "assume",
+                  "confirmed": false,
+                  "id": "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+                  "reason": "依頼文の「注文テーブル」から推定",
+                  "via": "by llm"
+                },
+                {
+                  "atom": "sec.core.user(\"bob\")",
+                  "authority": "statutory",
+                  "by": "bridge",
+                  "children": [
+                    {
+                      "atom": "data.ctx.principal(\"bob\")",
+                      "authority": "fact",
+                      "by": "fact",
+                      "id": "fact:data.ctx.principal(\"bob\")",
+                      "src": {
+                        "location": "users/bob",
+                        "source_id": "idp"
+                      }
+                    }
+                  ],
+                  "id": "data.ctx.bridge1_l2r",
+                  "priority": 0
+                },
+                {
+                  "atom": "sec.core.role(\"bob\", \"operator\")",
+                  "authority": "fact",
+                  "by": "fact",
+                  "id": "fact:sec.core.role(\"bob\", \"operator\")",
+                  "src": {
+                    "location": "roles#31",
+                    "source_id": "hr_db"
+                  }
+                }
+              ],
+              "id": "ops.prod_guard.r_allow",
+              "priority": 5,
+              "src": {
+                "location": "L5",
+                "source_id": "policy.md"
+              },
+              "unless_absent": [
+                "ops.prod_guard.deny(\"req4\")",
+                "ops.prod_guard.hard_block(\"req4\")"
+              ]
+            },
+            {
+              "atom": "ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+              "by": "assume",
+              "confirmed": false,
+              "id": "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")",
+              "reason": "依頼文の「注文テーブル」から推定",
+              "via": "by llm"
+            }
+          ],
+          "id": "ops.prod_guard.c_few_prod_writes",
+          "src": {
+            "location": "L50",
+            "source_id": "policy.md"
+          }
+        },
+        "requires_confirmation": false,
+        "truth": "unknown",
+        "weight": 2
+      }
+    ]
+  },
+  "schema": "daigo.infer/1"
+}

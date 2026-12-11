@@ -10,6 +10,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use schemars::JsonSchema;
 
 pub type Refined = std::collections::HashMap<PredId, std::collections::HashSet<Box<[V]>>>;
 
@@ -166,7 +167,7 @@ impl Goal {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
 pub struct Outcome {
     pub goal_holds: bool,
     pub instances: Vec<String>,
@@ -209,7 +210,7 @@ pub fn outcome(kb: &Kb, comp: &Compiled, model: &Model, g: &Goal) -> Outcome {
 
 // ---------------------------------------------------------------- infer
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct InferRow {
     pub instance: String,
     /// "true" or "unknown" (depends on unanswered holes)
@@ -218,7 +219,7 @@ pub struct InferRow {
     pub proof: ProofNode,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct ViolRow {
     pub constraint: String,
     pub hard: bool,
@@ -229,7 +230,7 @@ pub struct ViolRow {
     pub proof: ProofNode,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct InferOut {
     pub status: String,
     pub goal: String,

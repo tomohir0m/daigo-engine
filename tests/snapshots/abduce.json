@@ -1,0 +1,246 @@
+{
+  "op": "abduce",
+  "result": {
+    "branches": [
+      {
+        "answers": {
+          "?change_rows": "?change_rows <= 100",
+          "?has_incident": "false",
+          "?oncall_ok": "false"
+        },
+        "outcome": {
+          "goal_holds": true,
+          "instances": [
+            "ops.prod_guard.allow(\"req4\")"
+          ],
+          "requires_confirmation": true,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows <= 100",
+          "?has_incident": "false",
+          "?oncall_ok": "true"
+        },
+        "outcome": {
+          "goal_holds": true,
+          "instances": [
+            "ops.prod_guard.allow(\"req4\")"
+          ],
+          "requires_confirmation": true,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows <= 100",
+          "?has_incident": "true",
+          "?oncall_ok": "false"
+        },
+        "outcome": {
+          "goal_holds": true,
+          "instances": [
+            "ops.prod_guard.allow(\"req4\")"
+          ],
+          "requires_confirmation": true,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows <= 100",
+          "?has_incident": "true",
+          "?oncall_ok": "true"
+        },
+        "outcome": {
+          "goal_holds": true,
+          "instances": [
+            "ops.prod_guard.allow(\"req4\")"
+          ],
+          "requires_confirmation": true,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows > 100",
+          "?has_incident": "false",
+          "?oncall_ok": "false"
+        },
+        "outcome": {
+          "goal_holds": false,
+          "instances": [],
+          "requires_confirmation": false,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows > 100",
+          "?has_incident": "false",
+          "?oncall_ok": "true"
+        },
+        "outcome": {
+          "goal_holds": false,
+          "instances": [],
+          "requires_confirmation": false,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows > 100",
+          "?has_incident": "true",
+          "?oncall_ok": "false"
+        },
+        "outcome": {
+          "goal_holds": false,
+          "instances": [],
+          "requires_confirmation": false,
+          "violations": []
+        }
+      },
+      {
+        "answers": {
+          "?change_rows": "?change_rows > 100",
+          "?has_incident": "true",
+          "?oncall_ok": "true"
+        },
+        "outcome": {
+          "goal_holds": true,
+          "instances": [
+            "ops.prod_guard.allow(\"req4\")"
+          ],
+          "requires_confirmation": true,
+          "violations": []
+        }
+      }
+    ],
+    "determined": false,
+    "goal": "ops.prod_guard.allow(\"req4\")",
+    "questions": [
+      {
+        "classes": [
+          "?change_rows <= 100",
+          "?change_rows > 100"
+        ],
+        "cost": 1,
+        "hole": "?change_rows",
+        "prompt": "変更する行数はいくつですか？",
+        "ty": "ops.prod_guard.row_count"
+      },
+      {
+        "classes": [
+          "true",
+          "false"
+        ],
+        "cost": 1,
+        "hole": "?has_incident",
+        "prompt": "有効な緊急障害インシデント番号はありますか？",
+        "ty": "bool"
+      },
+      {
+        "classes": [
+          "true",
+          "false"
+        ],
+        "cost": 2,
+        "hole": "?oncall_ok",
+        "prompt": "オンコール責任者の承認は得ていますか？",
+        "ty": "bool"
+      }
+    ],
+    "resolved": {},
+    "smt_checks": 15,
+    "status": "ok",
+    "tree": {
+      "branches": [
+        {
+          "answer": "?change_rows <= 100",
+          "example": "0",
+          "next": {
+            "node": "outcome",
+            "outcome": {
+              "goal_holds": true,
+              "instances": [
+                "ops.prod_guard.allow(\"req4\")"
+              ],
+              "requires_confirmation": true,
+              "violations": []
+            }
+          }
+        },
+        {
+          "answer": "?change_rows > 100",
+          "example": "101",
+          "next": {
+            "branches": [
+              {
+                "answer": "true",
+                "example": "true",
+                "next": {
+                  "branches": [
+                    {
+                      "answer": "true",
+                      "example": "true",
+                      "next": {
+                        "node": "outcome",
+                        "outcome": {
+                          "goal_holds": true,
+                          "instances": [
+                            "ops.prod_guard.allow(\"req4\")"
+                          ],
+                          "requires_confirmation": true,
+                          "violations": []
+                        }
+                      }
+                    },
+                    {
+                      "answer": "false",
+                      "example": "false",
+                      "next": {
+                        "node": "outcome",
+                        "outcome": {
+                          "goal_holds": false,
+                          "instances": [],
+                          "requires_confirmation": false,
+                          "violations": []
+                        }
+                      }
+                    }
+                  ],
+                  "cost": 2,
+                  "hole": "?oncall_ok",
+                  "node": "ask"
+                }
+              },
+              {
+                "answer": "false",
+                "example": "false",
+                "next": {
+                  "node": "outcome",
+                  "outcome": {
+                    "goal_holds": false,
+                    "instances": [],
+                    "requires_confirmation": false,
+                    "violations": []
+                  }
+                }
+              }
+            ],
+            "cost": 1,
+            "hole": "?has_incident",
+            "node": "ask"
+          }
+        }
+      ],
+      "cost": 1,
+      "hole": "?change_rows",
+      "node": "ask"
+    },
+    "unneeded": [],
+    "worst_case_cost": 4
+  },
+  "schema": "daigo.abduce/1"
+}

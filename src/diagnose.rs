@@ -11,8 +11,9 @@ use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
+use schemars::JsonSchema;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct ItemRef {
     pub id: String,
     pub kind: String,
@@ -24,7 +25,7 @@ pub struct ItemRef {
     pub src: Option<Source>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Conflict {
     pub violation: String,
     pub constraint: String,
@@ -32,7 +33,7 @@ pub struct Conflict {
     pub proof: ProofNode,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Correction {
     pub remove: Vec<ItemRef>,
     pub cost: i64,
@@ -40,7 +41,7 @@ pub struct Correction {
     pub soft_penalty: Vec<i64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Attempt {
     pub rule: String,
     pub stopped_at: String,
@@ -49,7 +50,7 @@ pub struct Attempt {
     pub blockers: Vec<ProofNode>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct GoalDiag {
     pub goal: String,
     pub holds: String,
@@ -58,7 +59,7 @@ pub struct GoalDiag {
     pub removal_insufficient: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct DiagnoseOut {
     pub status: String,
     pub consistent: bool,

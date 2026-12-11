@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "invalid_goal",
+    "exit_code": 2,
+    "message": "述語 nope はどのモジュールにもありません"
+  },
+  "schema": "daigo.error/1"
+}

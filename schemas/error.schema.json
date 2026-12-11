@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "Code": {
+      "enum": [
+        "usage",
+        "invalid_input",
+        "syntax_error",
+        "unsupported_version",
+        "invalid_kb",
+        "invalid_goal",
+        "invalid_answer",
+        "exec_denied",
+        "solver_error",
+        "llm_error",
+        "external_error",
+        "store_error",
+        "io_error",
+        "internal_error"
+      ],
+      "type": "string"
+    },
+    "ErrorBody": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "message": {
+          "description": "human-readable (Japanese); not part of the contract",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "exit_code"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "error.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "error": {
+      "$ref": "#/$defs/ErrorBody"
+    },
+    "schema": {
+      "const": "daigo.error/1"
+    }
+  },
+  "required": [
+    "schema",
+    "error"
+  ],
+  "title": "ErrorEnvelope",
+  "type": "object"
+}

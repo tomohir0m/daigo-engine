@@ -15,8 +15,9 @@ use anyhow::{bail, Result};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use schemars::JsonSchema;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct Question {
     pub hole: String,
     pub prompt: String,
@@ -26,7 +27,7 @@ pub struct Question {
     pub classes: Vec<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 #[serde(tag = "node", rename_all = "snake_case")]
 pub enum Tree {
     Ask { hole: String, cost: i64, branches: Vec<TreeBranch> },
@@ -35,20 +36,20 @@ pub enum Tree {
     Mixed { outcomes: Vec<Outcome> },
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, JsonSchema)]
 pub struct TreeBranch {
     pub answer: String,
     pub example: String,
     pub next: Tree,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Branch {
     pub answers: BTreeMap<String, String>,
     pub outcome: Outcome,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct AbduceOut {
     pub status: String,
     pub goal: String,
