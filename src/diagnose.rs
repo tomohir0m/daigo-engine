@@ -272,7 +272,7 @@ fn pattern_text(comp: &Compiled, a: &CAtom, b: &[Option<V>], names: &[String]) -
 }
 
 /// For each rule that could conclude the goal: the first condition no binding gets past.
-fn why_not(s: &Session, comp: &Compiled, model: &Model, g: &Goal, holes: &[Option<V>]) -> Vec<Attempt> {
+pub fn why_not(s: &Session, comp: &Compiled, model: &Model, g: &Goal, holes: &[Option<V>]) -> Vec<Attempt> {
     let pc = s.proofs(comp, holes);
     let db = &model.c;
     let mut out = vec![];

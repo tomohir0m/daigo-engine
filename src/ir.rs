@@ -260,6 +260,31 @@ pub struct Bridge {
     pub right: Atom,
 }
 
+/// State transition: when `pre` holds (and no `unless` clause does), remove `del` and add `add`.
+/// Every variable of `add` / `del` must be a parameter; every parameter must appear in `pre`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub name: String,
+    #[serde(default)]
+    pub params: Vec<String>,
+    #[serde(default)]
+    pub cost: i64,
+    /// authority of the facts the action adds (default team_rule): an action cannot assert
+    /// something with more authority than it has, so it cannot override sealed rules
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default)]
+    pub pre: Vec<Lit>,
+    #[serde(default)]
+    pub unless: Vec<Vec<Lit>>,
+    #[serde(default)]
+    pub add: Vec<Atom>,
+    #[serde(default)]
+    pub del: Vec<Atom>,
+    #[serde(default, skip_serializing_if = "Meta::is_empty")]
+    pub meta: Meta,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueryOp {
@@ -267,6 +292,8 @@ pub enum QueryOp {
     Infer,
     Abduce,
     Diagnose,
+    Plan,
+    VerifyPlan,
 }
 
 impl QueryOp {
@@ -276,6 +303,8 @@ impl QueryOp {
             QueryOp::Infer => "infer",
             QueryOp::Abduce => "abduce",
             QueryOp::Diagnose => "diagnose",
+            QueryOp::Plan => "plan",
+            QueryOp::VerifyPlan => "verify_plan",
         }
     }
 }
@@ -286,11 +315,14 @@ pub struct Budget {
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_nodes: Option<u64>,
+    /// plan: longest action sequence to try
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u64>,
 }
 
 impl Budget {
     pub fn is_empty(&self) -> bool {
-        self.timeout_ms.is_none() && self.max_nodes.is_none()
+        self.timeout_ms.is_none() && self.max_nodes.is_none() && self.max_steps.is_none()
     }
 }
 
@@ -319,6 +351,9 @@ pub struct Query {
     pub as_of: AsOf,
     #[serde(default, skip_serializing_if = "Budget::is_empty")]
     pub budget: Budget,
+    /// verify_plan: the proposed action calls
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Atom>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -333,6 +368,7 @@ pub enum Item {
     Assume(Assume),
     Hole(HoleDecl),
     Bridge(Bridge),
+    Action(Action),
     Query(Query),
 }
 

@@ -200,6 +200,15 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
             }
         }
     }
+    // actions that write what rules derive: the rule result changes, the stored fact may hide it
+    let derived: HashSet<&str> = kb.rules.iter().filter(|r| !r.id.ends_with(".pre")).map(|r| r.rule.head.pred.as_str()).collect();
+    for a in &kb.actions {
+        for x in a.a.add.iter().chain(&a.a.del) {
+            if derived.contains(x.pred.as_str()) {
+                out.push(f("warning", "action_writes_derived", format!("行動 {} がルールで導かれる述語 {} を直接書き換えます（事実として加えた結論はルールの例外では消えません）", a.id, x.pred), vec![a.id.clone()]));
+            }
+        }
+    }
     // holes
     let mut used = vec![];
     for r in &kb.rules {

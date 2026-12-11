@@ -121,6 +121,56 @@ ch = {(c["instance"], c["old"], c["new"]) for c in r["changes"] if c["kind"] == 
 check("diff 有効日: carol の役割の失効で req5 が不成立に", ch == {('ops.prod_guard.allow("req5")', "unknown", "false")}, ch)
 check("diff 有効日: 施行と失効を挙げる", r["time"] == {"now_effective": ["ops.prod_guard.r_small_change"], "no_longer_effective": ['fact:sec.core.role("carol", "operator")']}, r["time"])
 
+# ---------------------------------------------------------------- actions, verify_plan, plan
+r = j("verify-plan", K, *V, "--step", 'grant_role("bob", "admin")')
+st = r["steps"][0]
+check("verify_plan: MFA なしの管理者付与は NG（違反の反例つき）", r["verdict"] == "ng" and r["failed_at"] == 1 and [v["instance"] for v in st["new_violations"]] == ['sec.core.c_admin_mfa(U="bob")'] and "sec.core.r_admin" in proof_ids(st["new_violations"][0]["proof"], set()), r)
+r = j("verify-plan", K, *V, "--step", 'enable_mfa("bob")', "--step", 'grant_role("bob", "admin")', "--goal", 'sec.admin("bob")')
+check("verify_plan: MFA を先に有効にすれば OK、ゴールも成り立つ", r["verdict"] == "ok" and r["goal"]["holds"] == "true" and r["total_cost"] == 4, (r["verdict"], r.get("reason")))
+r = j("verify-plan", K, *V, "--step", 'release_hold("dave")', "--step", 'execute("req3")')
+reasons = [a["reason"] for a in r["steps"][1]["why_not"]]
+check("verify_plan: 部署権限の凍結解除では sealed の禁止は外れない", r["verdict"] == "ng" and r["failed_at"] == 2 and any("例外" in x for x in reasons), reasons)
+r = j("verify-plan", K, *V, "--step", 'execute("req4")')
+check("verify_plan: 前提が hole しだいなら未確定", r["verdict"] == "unknown" and r["steps"][0]["pre"] == "unknown", r["verdict"])
+r = j("verify-plan", K, *V, "--step", 'execute("req4")', "-a", "change_rows=50")
+check("verify_plan: 回答すれば OK、ただし未確認の仮定に依存", r["verdict"] == "ok" and r["requires_confirmation"], r)
+p = run("verify-plan", K, *V, "--step", 'execute("req1", "x")', ok_codes=(2,))
+check("verify_plan: 引数の数の誤りはエラー", "引数は 1 個" in p.stderr, p.stderr)
+r = j("plan", 'sec.admin("bob")', K, *V)
+check("plan: 違反を避けて MFA → 管理者付与（コスト 4）", r["found"] and r["steps"] == ['ops.runbook.enable_mfa("bob")', 'ops.runbook.grant_role("bob", "admin")'] and r["cost"] == 4 and r["trace"]["verdict"] == "ok", r.get("steps"))
+r = j("plan", 'allow("req3")', K, *V, "--max-steps", "2")
+check("plan: 凍結された依頼は許可にできない", not r["found"], r.get("steps"))
+
+# ---------------------------------------------------------------- MCP server
+def mcp_session(msgs):
+    p = subprocess.run([D, "serve", "--mcp", K, *V], input="\n".join(m if isinstance(m, str) else json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True, timeout=120)
+    return [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
+
+out = mcp_session([
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "verify_plan", "arguments": {"steps": ['grant_role("bob", "admin")']}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": 'allow("req4")', "answers": {"change_rows": 50}}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "infer", "arguments": {"goal": "no_such_pred(X)"}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "describe", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "resources/list"},
+    "not json",
+])
+by_id = {m.get("id"): m for m in out}
+check("MCP: 通知には応答せず、要求にだけ応答する", len(out) == 8 and set(by_id) == {1, 2, 3, 4, 5, 6, 7, None}, [m.get("id") for m in out])
+check("MCP: initialize でツール機能を宣言", by_id[1]["result"]["protocolVersion"] == "2025-06-18" and "tools" in by_id[1]["result"]["capabilities"], by_id[1])
+names = [t["name"] for t in by_id[2]["result"]["tools"]]
+check("MCP: 照会と検証のツールだけを出す", names == ["describe", "infer", "abduce", "diagnose", "audit", "verify_plan", "plan"], names)
+res = by_id[3]["result"]
+check("MCP: verify_plan は NG と反例を返す", not res["isError"] and res["structuredContent"]["result"]["verdict"] == "ng" and "NG" in res["content"][0]["text"], res)
+res = by_id[4]["result"]
+check("MCP: answers で hole に回答できる", res["structuredContent"]["result"]["holds"] == "true", res["structuredContent"]["result"]["holds"])
+check("MCP: 誤ったゴールは isError で返す", by_id[5]["result"]["isError"], by_id[5])
+acts = [a["action"] for a in by_id[6]["result"]["structuredContent"]["actions"]]
+check("MCP: describe で行動を一覧できる", "ops.runbook.grant_role" in acts and len(acts) == 5, acts)
+check("MCP: 知らないメソッドと壊れた入力はエラー", by_id[7]["error"]["code"] == -32601 and by_id[None]["error"]["code"] == -32700, (by_id[7], by_id[None]))
+
 # ---------------------------------------------------------------- engine features
 r = j("infer", "win(X)", "tests/fixtures/game")
 truth = {x["instance"]: x["truth"] for x in r["rows"]}
@@ -216,6 +266,9 @@ try:
     p = subprocess.run([D, "store", "assert", db, "--module", "data.ctx", 'fact ops.legal_hold_release("x")', "--at", "2026-01-01T00:00:00Z"], capture_output=True, text=True)
     check("二軸時間: 過去の時刻での記録は拒否", p.returncode != 0, p.stderr)
 
+    out = json.loads(run("verify-plan", K, *V, "--step", 'enable_mfa("bob")', "--step", 'grant_role("bob", "admin")', "--receipt", "--state", st, "--json").stdout)
+    rep = json.loads(run("replay", out["receipt_path"], "--state", st, "--json").stdout)
+    check("Receipt: verify_plan も再生が一致", rep["ok"] and rep["result_match"] and rep["proof_match"] and rep["result"]["decision"] == "ok", rep)
     a1 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
     a2 = run("abduce", 'allow("req4")', K, *V, "--json").stdout
     check("決定性: 同じ問い合わせは同じ出力", a1 == a2)

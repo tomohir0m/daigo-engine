@@ -13,12 +13,19 @@ use std::path::{Path, PathBuf};
 
 pub const ENGINE_VERSION: &str = concat!("daigo-", env!("CARGO_PKG_VERSION"));
 
-pub fn execute(s: &Session, prog: &Program, op: QueryOp, target: Option<&Atom>) -> Result<serde_json::Value> {
+pub fn execute(s: &Session, prog: &Program, op: QueryOp, target: Option<&Atom>, steps: &[Atom]) -> Result<serde_json::Value> {
     Ok(match op {
         QueryOp::Audit => serde_json::to_value(crate::audit::audit(s, prog)?)?,
         QueryOp::Infer => serde_json::to_value(crate::ops::infer(s, target.ok_or_else(|| anyhow!("infer にはゴールが必要です"))?)?)?,
         QueryOp::Abduce => serde_json::to_value(crate::abduce::abduce(s, target.ok_or_else(|| anyhow!("abduce にはゴールが必要です"))?)?)?,
         QueryOp::Diagnose => serde_json::to_value(crate::diagnose::diagnose(s, target)?)?,
+        QueryOp::VerifyPlan => {
+            if steps.is_empty() {
+                bail!("verify_plan には手順（行動の列）が必要です");
+            }
+            serde_json::to_value(crate::plan::verify_plan(s, steps, target)?)?
+        }
+        QueryOp::Plan => serde_json::to_value(crate::plan::plan(s, target.ok_or_else(|| anyhow!("plan にはゴールが必要です"))?, s.budget.max_steps.unwrap_or(6) as usize)?)?,
     })
 }
 
@@ -32,6 +39,8 @@ pub struct QueryRecord {
     pub known_at: Option<String>,
     #[serde(default, skip_serializing_if = "Budget::is_empty")]
     pub budget: Budget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Atom>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -113,6 +122,14 @@ pub fn summary(op: QueryOp, r: &serde_json::Value) -> ResultSummary {
                 "ok".into()
             } else {
                 "errors".into()
+            }
+        }
+        QueryOp::VerifyPlan => s("verdict"),
+        QueryOp::Plan => {
+            if r.get("found") == Some(&serde_json::Value::Bool(true)) {
+                "found".into()
+            } else {
+                "not_found".into()
             }
         }
     };
@@ -296,7 +313,7 @@ pub fn replay(state: &StateDir, path: &Path, trust: &Trust) -> Result<(ReplayOut
     let kb: Kb = resolve(&prog)?;
     let mut s = Session::new(&kb, r.answers.clone(), Some(&r.query.valid_at), Some(r.external_fetches.clone()), r.query.budget.clone())?;
     s.frozen_resolved = Some(r.resolved_holes.clone());
-    let result = execute(&s, &prog, r.query.op, r.query.target.as_ref())?;
+    let result = execute(&s, &prog, r.query.op, r.query.target.as_ref(), &r.query.steps)?;
     let result_match = hash_json(&result) == r.result_hash;
     let proof_match = proof_hash(&result) == r.proof_tree_hash;
     let out = ReplayOut {

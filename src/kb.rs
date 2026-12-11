@@ -59,6 +59,17 @@ pub struct Sig {
     pub params: Vec<(String, String, TypeKind)>,
 }
 
+/// An action; its precondition is compiled as the rule `<id>.pre` deriving `__pre.<id>(params)`.
+#[derive(Clone, Debug)]
+pub struct KAction {
+    pub id: String,
+    pub module: String,
+    pub a: Action,
+    pub pre_pred: String,
+}
+
+pub const PRE_PREFIX: &str = "__pre.";
+
 #[derive(Clone, Debug)]
 pub struct Kb {
     pub authorities: Vec<String>,
@@ -72,6 +83,7 @@ pub struct Kb {
     pub holes: BTreeMap<String, KHole>,
     pub queries: Vec<(String, Query)>,
     pub modules: Vec<(String, Option<String>)>,
+    pub actions: Vec<KAction>,
     /// item id -> position in facts / assumes / rules
     pub index: HashMap<String, ItemIdx>,
 }
@@ -111,12 +123,44 @@ impl Kb {
         }
     }
     /// Qualifies a goal written by a user: unqualified names resolve when exactly one module defines them.
+    pub fn reindex(&mut self) {
+        let mut index = HashMap::new();
+        for (i, f) in self.facts.iter().enumerate() {
+            index.insert(f.id.clone(), ItemIdx::Fact(i));
+        }
+        for (i, a) in self.assumes.iter().enumerate() {
+            index.insert(a.id.clone(), ItemIdx::Assume(i));
+        }
+        for (i, r) in self.rules.iter().enumerate() {
+            index.insert(r.id.clone(), ItemIdx::Rule(i));
+        }
+        self.index = index;
+    }
+
+    /// An action by qualified name or unique short name.
+    pub fn find_action(&self, name: &str) -> Result<&KAction> {
+        if let Some(a) = self.actions.iter().find(|a| a.id == name) {
+            return Ok(a);
+        }
+        let hits: Vec<&KAction> = self.actions.iter().filter(|a| a.id.ends_with(&format!(".{name}"))).collect();
+        match hits.len() {
+            1 => Ok(hits[0]),
+            0 => bail!("行動 {name} はありません（{}）", self.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => bail!("行動 {name} は複数のモジュールにあります。モジュール名を付けてください"),
+        }
+    }
+
     pub fn qualify_goal(&self, a: &Atom) -> Result<Atom> {
         let preds = self.defined_preds();
         let name = if preds.contains(&a.pred) {
             a.pred.clone()
         } else {
-            let hits: Vec<&String> = preds.iter().filter(|p| p.ends_with(&format!(".{}", a.pred))).collect();
+            let mut hits: Vec<&String> = preds.iter().filter(|p| p.ends_with(&format!(".{}", a.pred))).collect();
+            if hits.is_empty() {
+                // an alias such as sec.admin: match on the last name
+                let last = a.pred.rsplit('.').next().unwrap_or(&a.pred);
+                hits = preds.iter().filter(|p| p.ends_with(&format!(".{last}"))).collect();
+            }
             match hits.len() {
                 1 => hits[0].clone(),
                 0 => bail!("述語 {} はどのモジュールにもありません", a.pred),
@@ -131,6 +175,11 @@ impl Kb {
         Ok(Atom { pred: name, args: a.args.clone() })
     }
     pub fn defined_preds(&self) -> BTreeSet<String> {
+        let mut s = self.defined_preds_all();
+        s.retain(|p| !p.starts_with(PRE_PREFIX));
+        s
+    }
+    fn defined_preds_all(&self) -> BTreeSet<String> {
         let mut s = BTreeSet::new();
         for f in &self.facts {
             s.insert(f.fact.atom.pred.clone());
@@ -281,6 +330,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
         holes: BTreeMap::new(),
         queries: vec![],
         modules: prog.modules.iter().map(|m| (m.name.clone(), m.version.clone())).collect(),
+        actions: vec![],
         index: HashMap::new(),
     };
     // imports and types first
@@ -441,6 +491,37 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                         kb.rules.push(KRule { id, module: m.name.clone(), rule, level, bridge: true });
                     }
                 }
+                Item::Action(a) => {
+                    check_validity(&a.meta, &format!("action {}", a.name))?;
+                    let id = format!("{}.{}", m.name, a.name);
+                    if !rule_ids.insert(id.clone()) {
+                        bail!("ID {id} が重複しています");
+                    }
+                    let mut q = a.clone();
+                    q.pre = cx.lits(&a.pre)?;
+                    q.unless = a.unless.iter().map(|u| cx.lits(u)).collect::<Result<_>>()?;
+                    q.add = a.add.iter().map(|x| cx.atom(x)).collect::<Result<_>>()?;
+                    q.del = a.del.iter().map(|x| cx.atom(x)).collect::<Result<_>>()?;
+                    for x in q.add.iter().chain(&q.del) {
+                        let mut vs = vec![];
+                        x.args.iter().for_each(|t| term_vars(t, &mut vs));
+                        if let Some(v) = vs.iter().find(|v| !a.params.contains(v)) {
+                            bail!("action {id}: {} の変数 {v} は引数にありません（add / del の変数は引数だけにしてください）", atom_text(x));
+                        }
+                        if x.args.iter().any(|t| matches!(t, Term::Hole { .. } | Term::Arith { .. })) {
+                            bail!("action {id}: {} には値か引数だけを書いてください", atom_text(x));
+                        }
+                    }
+                    kb.level(a.authority.as_deref().unwrap_or("team_rule"))?;
+                    let pre_pred = format!("{PRE_PREFIX}{id}");
+                    let top = kb.authorities.last().cloned().unwrap_or_default();
+                    let level = kb.authorities.len().saturating_sub(1) as u8;
+                    let head = Atom { pred: pre_pred.clone(), args: a.params.iter().map(|p| Term::Var { name: p.clone() }).collect() };
+                    let rid = format!("{id}.pre");
+                    let rule = Rule { id: rid.clone(), sealed: false, authority: top, priority: 0, head, when: q.pre.clone(), unless: q.unless.clone(), meta: a.meta.clone() };
+                    kb.rules.push(KRule { id: rid, module: m.name.clone(), rule, level, bridge: false });
+                    kb.actions.push(KAction { id, module: m.name.clone(), a: q, pre_pred });
+                }
                 Item::Query(q) => {
                     let mut q2 = q.clone();
                     if let Some(t) = &q.target {
@@ -469,17 +550,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
             bail!("?{h} は hole として宣言されていません");
         }
     }
-    let mut index = HashMap::new();
-    for (i, f) in kb.facts.iter().enumerate() {
-        index.insert(f.id.clone(), ItemIdx::Fact(i));
-    }
-    for (i, a) in kb.assumes.iter().enumerate() {
-        index.insert(a.id.clone(), ItemIdx::Assume(i));
-    }
-    for (i, r) in kb.rules.iter().enumerate() {
-        index.insert(r.id.clone(), ItemIdx::Rule(i));
-    }
-    kb.index = index;
+    kb.reindex();
     Ok(kb)
 }
 

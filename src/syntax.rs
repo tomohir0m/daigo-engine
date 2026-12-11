@@ -372,6 +372,17 @@ impl P {
         Ok(Lit::Cmp { op, l, r })
     }
 
+    fn atoms(&mut self, stops: &[&str]) -> Result<Vec<Atom>> {
+        let mut v = vec![self.atom()?];
+        while self.eat(&Tok::Comma) {
+            if stops.iter().any(|k| self.is_kw(k)) {
+                bail!("{}行目: , のあとに述語がありません", self.line());
+            }
+            v.push(self.atom()?);
+        }
+        Ok(v)
+    }
+
     fn lits(&mut self, stops: &[&str]) -> Result<Vec<Lit>> {
         let mut v = vec![];
         loop {
@@ -810,6 +821,55 @@ fn statement(p: &mut P) -> Result<Stmt> {
             let right = p.atom()?;
             Stmt::Item(Item::Bridge(Bridge { left, right }))
         }
+        "action" => {
+            let name = p.name("行動名")?;
+            let mut params = vec![];
+            p.expect(Tok::LParen, "(")?;
+            if !p.eat(&Tok::RParen) {
+                loop {
+                    match p.next()? {
+                        Tok::Var(v) => params.push(v),
+                        t => bail!("{line}行目: action の引数は大文字で始まる変数にしてください（{t:?}）"),
+                    }
+                    if p.eat(&Tok::Comma) {
+                        continue;
+                    }
+                    p.expect(Tok::RParen, ")")?;
+                    break;
+                }
+            }
+            let mut a = Action { name, params, cost: 1, authority: None, pre: vec![], unless: vec![], add: vec![], del: vec![], meta: Meta::default() };
+            for (k, v) in p.attrs()? {
+                match (k.as_str(), v) {
+                    ("cost", Some(t)) => a.cost = term_int(&t).ok_or_else(|| anyhow!("{line}行目: cost には数を書いてください"))?,
+                    ("authority", Some(t)) => a.authority = Some(term_str(&t).ok_or_else(|| anyhow!("{line}行目: authority には権限名を書いてください"))?),
+                    (k, _) => bail!("{line}行目: action の属性 {k} は使えません"),
+                }
+            }
+            let rest = apply_meta(p.anns()?, &mut a.meta)?;
+            no_more(&rest, "action")?;
+            p.expect(Tok::Colon, ":")?;
+            let stops = ["unless", "add", "del"];
+            if p.eat_kw("pre") {
+                a.pre = p.lits(&stops)?;
+            }
+            while p.eat_kw("unless") {
+                a.unless.push(p.lits(&stops)?);
+            }
+            loop {
+                if p.eat_kw("add") {
+                    a.add.extend(p.atoms(&stops)?);
+                } else if p.eat_kw("del") {
+                    a.del.extend(p.atoms(&stops)?);
+                } else {
+                    break;
+                }
+            }
+            if a.add.is_empty() && a.del.is_empty() {
+                bail!("{line}行目: action には add か del が必要です");
+            }
+            Stmt::Item(Item::Action(a))
+        }
         "query" => {
             let opn = p.ident("操作名")?;
             let op = match opn.as_str() {
@@ -817,7 +877,9 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 "infer" => QueryOp::Infer,
                 "abduce" => QueryOp::Abduce,
                 "diagnose" => QueryOp::Diagnose,
-                o => bail!("{line}行目: 知らない操作 {o}（audit / infer / abduce / diagnose）"),
+                "plan" => QueryOp::Plan,
+                "verify_plan" => QueryOp::VerifyPlan,
+                o => bail!("{line}行目: 知らない操作 {o}（audit / infer / abduce / diagnose / plan / verify_plan）"),
             };
             let mut target = None;
             if p.eat(&Tok::LParen) {
@@ -826,7 +888,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                     p.expect(Tok::RParen, ")")?;
                 }
             }
-            let mut q = Query { op, target, as_of: AsOf::default(), budget: Budget::default() };
+            let mut q = Query { op, target, as_of: AsOf::default(), budget: Budget::default(), steps: vec![] };
             for (n, a, l) in p.anns()? {
                 match n.as_str() {
                     "as_of" => {
@@ -837,9 +899,19 @@ fn statement(p: &mut P) -> Result<Stmt> {
                             q.as_of.known = Some(term_str(t).ok_or_else(|| anyhow!("{l}行目: known には時刻を書いてください"))?);
                         }
                     }
+                    "steps" => {
+                        q.steps = a
+                            .iter()
+                            .map(|x| match x {
+                                AnnArg::Pos(Term::Const { value: Value::Str(s) }) => parse_atom_text(s),
+                                _ => bail!("{l}行目: @steps には行動を文字列で書いてください（例 @steps(\"deploy(\\\"svc1\\\")\")）"),
+                            })
+                            .collect::<Result<_>>()?;
+                    }
                     "budget" => {
                         q.budget.timeout_ms = kw_arg(&a, "timeout_ms").and_then(term_int).map(|v| v as u64);
                         q.budget.max_nodes = kw_arg(&a, "max_nodes").and_then(term_int).map(|v| v as u64);
+                        q.budget.max_steps = kw_arg(&a, "max_steps").and_then(term_int).map(|v| v as u64);
                     }
                     _ => bail!("{l}行目: query に @{n} は書けません"),
                 }
@@ -1074,6 +1146,23 @@ pub fn item_text(it: &Item) -> String {
             format!("constraint {} [{}]{}:\n  {}", c.id, attrs.join(", "), meta_text(&c.meta), body)
         }
         Item::Bridge(b) => format!("bridge {} = {}", atom_text(&b.left), atom_text(&b.right)),
+        Item::Action(a) => {
+            let auth = a.authority.as_ref().map(|x| format!(", authority: {x}")).unwrap_or_default();
+            let mut s = format!("action {}({}) [cost: {}{auth}]{}:", a.name, a.params.join(", "), a.cost, meta_text(&a.meta));
+            if !a.pre.is_empty() {
+                s.push_str(&format!("\n  pre {}", lits_text(&a.pre)));
+            }
+            for u in &a.unless {
+                s.push_str(&format!("\n    unless {}", lits_text(u)));
+            }
+            if !a.add.is_empty() {
+                s.push_str(&format!("\n  add {}", a.add.iter().map(atom_text).collect::<Vec<_>>().join(", ")));
+            }
+            if !a.del.is_empty() {
+                s.push_str(&format!("\n  del {}", a.del.iter().map(atom_text).collect::<Vec<_>>().join(", ")));
+            }
+            s
+        }
         Item::Query(q) => {
             let mut s = format!("query {}({})", q.op.name(), q.target.as_ref().map(atom_text).unwrap_or_default());
             if !q.as_of.is_empty() {
@@ -1094,7 +1183,13 @@ pub fn item_text(it: &Item) -> String {
                 if let Some(n) = q.budget.max_nodes {
                     parts.push(format!("max_nodes: {n}"));
                 }
+                if let Some(n) = q.budget.max_steps {
+                    parts.push(format!("max_steps: {n}"));
+                }
                 s.push_str(&format!(" @budget({})", parts.join(", ")));
+            }
+            if !q.steps.is_empty() {
+                s.push_str(&format!(" @steps({})", q.steps.iter().map(|a| quote(&atom_text(a))).collect::<Vec<_>>().join(", ")));
             }
             s
         }
@@ -1165,6 +1260,14 @@ constraint c1 [hard]: forbid allow(A), deny(A)
 constraint c2 [soft, weight: 3]: require mfa(U) for admin(U)
 bridge sec.user(X) = principal(X)
 query abduce(allow("prod_write")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500)
+action grant(U, R) [cost: 3, authority: corporate_policy] @src("runbook.md", "L1"):
+  pre principal(U), U != "root"
+    unless frozen(U)
+    unless role(U, R)
+  add role(U, R)
+  del pending(U, R)
+query verify_plan(allow("prod_write")) @steps("grant(\"bob\", \"admin\")", "grant(\"eve\", \"viewer\")")
+query plan(allow("prod_write")) @budget(max_steps: 4)
 "#;
 
     #[test]
@@ -1178,6 +1281,12 @@ query abduce(allow("prod_write")) @as_of(valid: "2026-05-01") @budget(timeout_ms
         let json = serde_json::to_string(&m).unwrap();
         let m3: Module = serde_json::from_str(&json).unwrap();
         assert_eq!(m, m3);
+    }
+
+    #[test]
+    fn action_needs_an_effect() {
+        let e = parse_module("module m\naction a(X): pre p(X)\n").unwrap_err().to_string();
+        assert!(e.contains("add"), "{e}");
     }
 
     #[test]

@@ -1,0 +1,40 @@
+# 運用の行動（状態を変える操作）。verify_plan / plan で実行前に検証する
+module ops.runbook @version("1.0.0")
+import sec.core as sec @version("^1.0")
+import ops.prod_guard as ops @version("^2.0")
+export executed
+
+pred executed(r: id)
+pred role_kind(r: sec.role_name)
+
+fact role_kind("admin")
+fact role_kind("operator")
+fact role_kind("viewer")
+fact role_kind("auditor")
+
+# 許可された依頼を実行する
+action execute(R) [cost: 1] @src("runbook.md", "L60"):
+  pre ops.allow(R)
+    unless executed(R)
+  add executed(R)
+
+# 多要素認証を有効にする
+action enable_mfa(U) [cost: 1, authority: corporate_policy] @src("runbook.md", "L70"):
+  pre sec.user(U)
+    unless sec.mfa_enabled(U)
+  add sec.mfa_enabled(U)
+
+# 役割を付ける（管理者には多要素認証が必要: sec.core.c_admin_mfa）
+action grant_role(U, Role) [cost: 3, authority: corporate_policy] @src("runbook.md", "L80"):
+  pre sec.user(U), role_kind(Role)
+    unless sec.role(U, Role)
+  add sec.role(U, Role)
+
+action revoke_role(U, Role) [cost: 1, authority: corporate_policy] @src("runbook.md", "L85"):
+  pre sec.role(U, Role)
+  del sec.role(U, Role)
+
+# 部署の判断で凍結の解除を記録する（法令レベルの sealed ルールには効かない）
+action release_hold(U) [cost: 2] @src("runbook.md", "L90"):
+  pre sec.frozen_account(U)
+  add ops.legal_hold_release(U)

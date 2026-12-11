@@ -6,6 +6,8 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 - **IR とテキスト構文:** JSON の IR（Daigo IR）とテキスト構文（`.daigo`、`when ... unless ...`）。互いに変換できます。
 - **4 つの操作:** `infer`（演繹と証明木）、`abduce`（不足情報の逆算）、`diagnose`（MUS、MCS、成り立たない理由）、`audit`（監査）。
 - **Impact Diff:** `daigo diff` で、2 つの版のあいだで結論や制約違反が変わるものをすべて挙げます。
+- **行動の検証と合成:** `action` で状態を変える操作を書き、`verify_plan`（提案された行動列の事前検証と反例）と `plan`（最小コストの行動列）を使えます。
+- **MCP サーバー:** `daigo serve --mcp` で、AI エージェントから照会と検証のツールとして呼べます。
 - **知識の扱い:** 来歴、有効時間と記録時間（二軸時間）、権限の階梯と `sealed`、モジュールと名前空間、外部データの遅延取得。
 - **証跡:** Decision Receipt（署名つき）と、オフラインでの完全再生。
 
@@ -15,9 +17,10 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 | --- | --- |
 | L0 ストア | SQLite（`daigo store`）。追記のみで、記録時刻と撤回時刻を持つ |
 | L1 IR | `src/ir.rs`（JSON）、`src/syntax.rs`（テキスト構文）、`src/kb.rs`（モジュール解決） |
-| L2 カーネル | `src/engine.rs`（Datalog）、`src/asp.rs`（clingo）、`src/smt.rs`（z3）、`src/abduce.rs`、`src/diagnose.rs`、`src/audit.rs` |
+| L2 カーネル | `src/engine.rs`（Datalog）、`src/asp.rs`（clingo）、`src/smt.rs`（z3）、`src/abduce.rs`、`src/diagnose.rs`、`src/audit.rs`、`src/diff.rs`、`src/plan.rs` |
 | 証跡 | `src/receipt.rs`（Receipt、ed25519 署名、再生） |
 | CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
+| MCP | `src/mcp.rs`（JSON-RPC 2.0、標準入出力） |
 
 カーネルは LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
 
@@ -83,6 +86,62 @@ daigo diff --db kb.db --old-known-at 2026-02-15T00:00:00Z --new-known-at 2026-03
 変化 2 件（変わらなかったもの 18 件）:
   [成り立つ → 成り立たない] ops.prod_guard.allow("req2")
   [成り立たない → 成り立つ] ops.prod_guard.deny("req2")
+```
+
+### 行動の検証（verify_plan）と合成（plan）
+
+`action` は状態を変える操作です。前提（`pre` と `unless`）が成り立つときだけ実行でき、`del` の事実を消して `add` の事実を加えます。結論はそのたびに導き直します。
+
+```text
+action grant_role(U, Role) [cost: 3, authority: corporate_policy]:
+  pre sec.user(U), role_kind(Role)
+    unless sec.role(U, Role)
+  add sec.role(U, Role)
+```
+
+```sh
+# 実行前の検証: 各手順の前提、絶対制約への新たな違反、最後のゴール
+daigo verify-plan packs/iam_guard/kb --valid-at 2026-05-01 --step 'grant_role("bob", "admin")'
+# 行動列の検証: NG（実行してはいけない）
+#   理由: 手順 1 の ops.runbook.grant_role("bob", "admin") で絶対制約に違反します
+#   [新たな違反] sec.core.c_admin_mfa(U="bob")  ← 証明木つき
+
+# ゴールに届く最小コストの行動列
+daigo plan 'sec.admin("bob")' packs/iam_guard/kb --valid-at 2026-05-01
+#   1. ops.runbook.enable_mfa("bob")
+#   2. ops.runbook.grant_role("bob", "admin")
+```
+
+- **判定:**
+  - `ng`: 前提が成り立たない、絶対制約に新たに違反する、またはゴールが成り立たない。最初の `ng` の手順で止まり、反例（違反の証明木、前提が成り立たない理由）を返します。
+  - `unknown`: 未回答の hole しだいです。
+  - `ok`: 実行してよい。未確認の仮定に依存するときは `requires_confirmation` が付きます。
+- **不変条件:** 開始時点ですでにある違反は、手順の失敗とはみなしません。新たに生じた違反だけを数えます。
+- **権限:** 行動が加える事実は、その行動の `authority`（省略時は `team_rule`）を持ちます。そのため、行動で sealed ルールは外せません。
+- **plan の探索:** 均一コスト探索です。前提が確実に成り立つ行動だけを展開し、絶対制約に違反する状態は通りません。`--max-steps`（既定 6）と `max_nodes` で打ち切ります。見つかった行動列には verify_plan の検証結果を付けます。
+- **証跡:** `--receipt` で Receipt を出し、`replay` で再生できます（手順も記録します）。
+
+### MCP サーバー
+
+```sh
+daigo serve --mcp packs/iam_guard/kb [--db store.db] [--receipt --sign key]
+```
+
+標準入出力で JSON-RPC 2.0（1 行 1 メッセージ）を受け付けます。ツールは照会と検証だけで、知識ベースやストアを変えるものはありません（エージェントには read_query と propose_assume だけを与える、という仕様に合わせています）。知識ベースは呼び出しごとに読み直します。
+
+| ツール | 内容 |
+| --- | --- |
+| `describe` | 述語、行動、hole、制約の一覧 |
+| `infer` / `abduce` / `diagnose` / `audit` | 4 つの操作 |
+| `verify_plan` | 行動列の事前検証（`steps`、`goal`） |
+| `plan` | 最小コストの行動列（`goal`、`max_steps`） |
+
+各ツールは `answers`（hole への回答）と `valid_at` を受け取ります。結果は、日本語の説明（`content`）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
+
+MCP クライアントの設定例:
+
+```json
+{ "mcpServers": { "daigo": { "command": "daigo", "args": ["serve", "--mcp", "/path/to/kb"] } } }
 ```
 
 ### 外部コマンド（exec:）
@@ -163,7 +222,10 @@ constraint c_mfa [hard]: require mfa_enabled(U) for admin(U)
 constraint c_few [soft, weight: 2]: forbid allow(R), request(R, _, "write", "prod", _)
 
 bridge principal(U) = sec.user(U)
+action execute(R) [cost: 1]: pre allow(R) unless executed(R) add executed(R)
 query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500, max_nodes: 4096)
+query verify_plan(allow("req4")) @steps("execute(\"req4\")")
+query plan(executed("req4")) @budget(max_steps: 3)
 ```
 
 書き方の約束:
@@ -207,11 +269,12 @@ query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500,
 
 ## 検証パック: クラウド IAM・運用ガード
 
-`packs/iam_guard/` には 3 つのモジュールがあります。
+`packs/iam_guard/` には 4 つのモジュールがあります。
 
 - `sec.core`: アカウントと権限
 - `ops.prod_guard`: 本番環境への操作ガード
 - `data.ctx`: 人事 DB、IdP、依頼の文脈（データ）
+- `ops.runbook`: 運用の行動（依頼の実行、MFA の有効化、役割の付与と剥奪、凍結解除の記録）
 
 このほかに、シナリオが 2 つあります。
 
@@ -226,16 +289,20 @@ query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500,
 | 時間軸 | `r_small_change` は 2026-04-01 施行。carol の役割は 2026-03-31 まで |
 | 外部データ | `batch_running` を JSON から遅延取得し、Receipt に凍結する |
 | MUS / MCS | erin と frank の管理者 MFA 違反。最小修正は、仮定と事実を 1 つずつ外す |
+| verify_plan | MFA なしで bob を管理者にすると NG（反例つき）。凍結解除を記録しても req3 は実行できない |
+| plan | bob を管理者にするには、MFA の有効化 → 役割の付与（コスト 4） |
 
 ## テスト
 
-- **単体テスト:** `cargo test`、11 件。
-  - 構文の往復、バージョン、日付
+- **単体テスト:** `cargo test`、12 件。
+  - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、58 件。
+- **エンドツーエンド:** `tests/run_tests.py`、75 件。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
+  - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
+  - MCP（initialize、通知、tools/list、tools/call、エラー）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole
   - Receipt の再生、改ざん・別の鍵での再署名・署名なしの検出、二軸時間ストア、決定性、IR の往復、整形の冪等性
@@ -245,9 +312,9 @@ query abduce(allow("req4")) @as_of(valid: "2026-05-01") @budget(timeout_ms: 500,
 
 この縦切りでは、次のものはまだありません。
 
-- **操作:** `action` プリミティブ、`plan` と `verify_plan`
 - **トランザクションと並行性:** `begin_tx` / `commit` / `rollback`、複数エージェントの並行制御
-- **インターフェース:** MCP、LSP、gRPC、HTTP の各サーバー
+- **インターフェース:** LSP、gRPC、HTTP の各サーバー。MCP は標準入出力だけです（HTTP トランスポートはありません）
+- **行動:** 前提が hole しだいの行動を plan で展開すること。行動の効果に条件分岐を書くこと
 - **開発ツール:** `daigo test`（期待値テスト）
 - **データ連携:** 増分 Datalog（Differential Dataflow）、イベントストリーム、クエリをまたぐ TTL キャッシュ
 - **LLM 連携:** 自然言語から IR への翻訳と CEGIS（L3）

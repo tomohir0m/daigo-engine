@@ -7,7 +7,9 @@ mod engine;
 mod ext;
 mod ir;
 mod kb;
+mod mcp;
 mod ops;
+mod plan;
 mod receipt;
 mod report;
 mod smt;
@@ -97,6 +99,34 @@ enum Cmd {
     Diagnose {
         #[arg(long)]
         goal: Option<String>,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// 提案された行動列を手順ごとに検証する（前提、絶対制約、ゴール）
+    VerifyPlan {
+        /// 行動（くり返し可、順に実行） 例: --step 'deploy("svc1", "prod")'
+        #[arg(long = "step", required = true)]
+        steps: Vec<String>,
+        /// 最後に成り立つべきゴール
+        #[arg(long)]
+        goal: Option<String>,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// ゴールに届く最小コストの行動列を探す
+    Plan {
+        goal: String,
+        /// 行動列の長さの上限（既定 6）
+        #[arg(long)]
+        max_steps: Option<u64>,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// MCP サーバー（標準入出力、照会専用）
+    Serve {
+        /// MCP（JSON-RPC 2.0 over stdio）で待ち受ける
+        #[arg(long, required = true)]
+        mcp: bool,
         #[command(flatten)]
         c: Common,
     },
@@ -291,7 +321,11 @@ fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
     Ok(out)
 }
 
-fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<()> {
+type Issued = Option<(receipt::Receipt, PathBuf)>;
+
+/// Runs one operation and issues a receipt when asked.
+#[allow(clippy::too_many_arguments)]
+fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<(serde_json::Value, Issued)> {
     let (prog, known) = match prog_known {
         Some(p) => p,
         None => program_for(c)?,
@@ -307,24 +341,41 @@ fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, as_of: &AsOf, budget: &Bu
         b.max_nodes = c.max_nodes;
     }
     let mut s = ops::Session::new(&kb, answers, valid.as_deref(), None, b.clone())?;
-    s.ext.exec = ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(b.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() };
+    s.set_exec(ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(b.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() });
     let target = match goal {
         Some(g) => Some(kb.qualify_goal(&syntax::parse_atom_text(g)?)?),
         None => None,
     };
-    let result = receipt::execute(&s, &prog, op, target.as_ref())?;
+    let result = receipt::execute(&s, &prog, op, target.as_ref(), steps)?;
     let mut rcpt = None;
     if c.receipt || c.sign.is_some() {
         let key = match &c.sign {
             Some(p) => Some(receipt::load_key(p)?),
             None => None,
         };
-        let q = receipt::QueryRecord { op, target: target.clone(), valid_at: s.valid_at(), known_at: known.clone(), budget: b };
+        let q = receipt::QueryRecord { op, target: target.clone(), valid_at: s.valid_at(), known_at: known.clone(), budget: b, steps: steps.to_vec() };
         let state = receipt::StateDir { root: c.state.clone() };
         let r = receipt::make_receipt(&state, &prog, &s, q, &result, key.as_ref())?;
         let path = state.save_receipt(&r)?;
         rcpt = Some((r, path));
     }
+    Ok((result, rcpt))
+}
+
+fn report_text(op: QueryOp, result: &serde_json::Value) -> String {
+    match op {
+        QueryOp::Infer => report::infer(result),
+        QueryOp::Abduce => report::abduce(result),
+        QueryOp::Diagnose => report::diagnose(result),
+        QueryOp::Audit => report::audit(result),
+        QueryOp::VerifyPlan => report::verify_plan(result),
+        QueryOp::Plan => report::plan(result),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &AsOf, budget: &Budget, prog_known: Option<(Program, Option<String>)>) -> Result<()> {
+    let (result, rcpt) = run_query(c, op, goal, steps, as_of, budget, prog_known)?;
     if c.json {
         let mut j = serde_json::json!({ "op": op.name(), "result": result });
         if let Some((r, p)) = &rcpt {
@@ -333,13 +384,7 @@ fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, as_of: &AsOf, budget: &Bu
         }
         println!("{}", serde_json::to_string_pretty(&j)?);
     } else {
-        let text = match op {
-            QueryOp::Infer => report::infer(&result),
-            QueryOp::Abduce => report::abduce(&result),
-            QueryOp::Diagnose => report::diagnose(&result),
-            QueryOp::Audit => report::audit(&result),
-        };
-        print!("{text}");
+        print!("{}", report_text(op, &result));
         if let Some((r, p)) = &rcpt {
             println!("証跡: {}（{}{}）", p.display(), r.receipt_id, if r.signature.is_some() { "、署名あり" } else { "" });
         }
@@ -370,10 +415,16 @@ fn real_main() -> Result<i32> {
                 print!("{}", syntax::module_text(m));
             }
         }
-        Cmd::Audit(c) => run_op(&c, QueryOp::Audit, None, &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Infer { goal, c } => run_op(&c, QueryOp::Infer, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Abduce { goal, c } => run_op(&c, QueryOp::Abduce, Some(&goal), &AsOf::default(), &Budget::default(), None)?,
-        Cmd::Diagnose { goal, c } => run_op(&c, QueryOp::Diagnose, goal.as_deref(), &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Audit(c) => run_op(&c, QueryOp::Audit, None, &[], &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Infer { goal, c } => run_op(&c, QueryOp::Infer, Some(&goal), &[], &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Abduce { goal, c } => run_op(&c, QueryOp::Abduce, Some(&goal), &[], &AsOf::default(), &Budget::default(), None)?,
+        Cmd::Diagnose { goal, c } => run_op(&c, QueryOp::Diagnose, goal.as_deref(), &[], &AsOf::default(), &Budget::default(), None)?,
+        Cmd::VerifyPlan { steps, goal, c } => {
+            let steps = steps.iter().map(|x| syntax::parse_atom_text(x)).collect::<Result<Vec<_>>>()?;
+            run_op(&c, QueryOp::VerifyPlan, goal.as_deref(), &steps, &AsOf::default(), &Budget::default(), None)?
+        }
+        Cmd::Plan { goal, max_steps, c } => run_op(&c, QueryOp::Plan, Some(&goal), &[], &AsOf::default(), &Budget { max_steps, ..Default::default() }, None)?,
+        Cmd::Serve { mcp: _, c } => mcp::serve(&c)?,
         Cmd::Diff { old, new, goal, old_known_at, new_known_at, old_valid_at, new_valid_at, fail_on_change, c } => {
             let (po, ko) = side_program(&c, &old, old_known_at.as_deref().or(c.known_at.as_deref()))?;
             let (pn, kn) = side_program(&c, &new, new_known_at.as_deref().or(c.known_at.as_deref()))?;
@@ -391,12 +442,12 @@ fn real_main() -> Result<i32> {
                     }
                 }
             }
-            let budget = Budget { timeout_ms: c.timeout_ms, max_nodes: c.max_nodes };
+            let budget = Budget { timeout_ms: c.timeout_ms, max_nodes: c.max_nodes, max_steps: None };
             let exec = ext::ExecPolicy { allow: c.allow_exec, timeout_ms: c.exec_timeout_ms.min(c.timeout_ms.unwrap_or(u64::MAX)), ..Default::default() };
             let mut so = ops::Session::new(&kbo, lenient(&kbo)?, old_valid_at.as_deref().or(c.valid_at.as_deref()), None, budget.clone())?;
             let mut sn = ops::Session::new(&kbn, lenient(&kbn)?, new_valid_at.as_deref().or(c.valid_at.as_deref()), None, budget)?;
-            so.ext.exec = exec.clone();
-            sn.ext.exec = exec;
+            so.set_exec(exec.clone());
+            sn.set_exec(exec);
             let goals = |kb: &kb::Kb| -> Result<Vec<Atom>> { goal.iter().map(|g| syntax::parse_atom_text(g).and_then(|a| kb.qualify_goal(&a).or(Ok(a)))).collect() };
             let out = diff::diff(&diff::Side { s: &so, prog: &po, known_at: ko }, &diff::Side { s: &sn, prog: &pn, known_at: kn }, &goals(&kbo)?, &goals(&kbn)?)?;
             if c.json {
@@ -428,7 +479,7 @@ fn real_main() -> Result<i32> {
                     }
                     _ => (prog.clone(), known.clone()),
                 };
-                run_op(&c, q.op, goal.as_deref(), &q.as_of, &q.budget, Some(pk))?;
+                run_op(&c, q.op, goal.as_deref(), &q.steps, &q.as_of, &q.budget, Some(pk))?;
             }
         }
         Cmd::Replay { receipt: path, state, json, pubkey, require_signed } => {

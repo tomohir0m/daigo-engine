@@ -96,7 +96,7 @@ fn snap(s: &Session, goals: &[Atom]) -> Result<Snap> {
     // what to compare: the goals, or every derived predicate
     let mut wanted: Vec<(PredId, Option<Goal>)> = vec![];
     if goals.is_empty() {
-        let heads: BTreeSet<&str> = s.kb.rules.iter().map(|r| r.rule.head.pred.as_str()).collect();
+        let heads: BTreeSet<&str> = s.kb.rules.iter().map(|r| r.rule.head.pred.as_str()).filter(|p| !p.starts_with(crate::kb::PRE_PREFIX)).collect();
         for (p, info) in comp.preds.iter().enumerate() {
             if heads.contains(info.name.as_str()) {
                 wanted.push((p as PredId, None));

@@ -30,7 +30,7 @@ fn src_text(n: &J) -> String {
 
 pub fn proof(n: &J, indent: usize, out: &mut String) {
     let pad = "  ".repeat(indent);
-    let atom = s(n, "atom");
+    let atom = s(n, "atom").replace("__pre.", "前提 ");
     let line = match s(n, "by") {
         "fact" => format!("{atom}  ← 事実{}{}", src_text(n), n.get("valid").map(|v| format!(" 有効 {}〜{}", s(v, "from"), s(v, "to"))).unwrap_or_default()),
         "assume" => format!(
@@ -40,6 +40,7 @@ pub fn proof(n: &J, indent: usize, out: &mut String) {
             src_text(n)
         ),
         "external" => format!("{atom}  ← 外部取得 {}{}", s(n, "via"), if s(n, "fetched_at").is_empty() { String::new() } else { format!("（{}）", s(n, "fetched_at")) }),
+        "rule" if s(n, "atom").starts_with("__pre.") => format!("{atom}  ← 行動 {} の前提{}", s(n, "id").trim_end_matches(".pre"), src_text(n)),
         "rule" | "bridge" => format!(
             "{atom}  ← {}ルール {} [{}{}]{}",
             if n.get("sealed") == Some(&J::Bool(true)) { "sealed " } else { "" },
@@ -336,6 +337,129 @@ pub fn diff(r: &J) -> String {
     }
     if !s(r, "partial_reason").is_empty() {
         o.push_str(&format!("途中で打ち切りました: {}\n", s(r, "partial_reason")));
+    }
+    o
+}
+
+fn why_not_lines(v: &[&J], pad: &str, o: &mut String) {
+    for a in v {
+        let at = s(a, "stopped_at");
+        if at.is_empty() {
+            o.push_str(&format!("{pad}{}: {}
+", s(a, "rule"), s(a, "reason")));
+        } else {
+            o.push_str(&format!("{pad}{}: {} で止まる — {}
+", s(a, "rule"), at.replace("__pre.", "前提 "), s(a, "reason")));
+        }
+        for b in arr(a, "blockers") {
+            proof(b, pad.len() / 2 + 1, o);
+        }
+    }
+}
+
+pub fn verify_plan(r: &J) -> String {
+    let mut o = String::new();
+    let verdict = match s(r, "verdict") {
+        "ok" => "OK（実行してよい）",
+        "ng" => "NG（実行してはいけない）",
+        _ => "未確定（回答しだい）",
+    };
+    o.push_str(&format!("行動列の検証: {verdict}
+"));
+    if !s(r, "reason").is_empty() {
+        o.push_str(&format!("  理由: {}
+", s(r, "reason")));
+    }
+    let init = strs(r, "initial_violations");
+    if !init.is_empty() {
+        o.push_str(&format!("  （開始時点ですでにある違反: {}）
+", init.join("、")));
+    }
+    for st in arr(r, "steps") {
+        let pre = match s(st, "pre") {
+            "true" => "前提 成り立つ",
+            "false" => "前提 成り立たない",
+            _ => "前提 回答しだい",
+        };
+        o.push_str(&format!("
+手順 {}: {}（コスト {}） — {pre}{}
+", st["step"], s(st, "call"), st["cost"], if st["requires_confirmation"] == J::Bool(true) { " ※未確認の仮定に依存" } else { "" }));
+        if let Some(p) = st.get("proof") {
+            proof(p, 2, &mut o);
+        }
+        why_not_lines(&arr(st, "why_not"), "    ", &mut o);
+        for x in strs(st, "removed") {
+            o.push_str(&format!("    - {x}
+"));
+        }
+        for x in strs(st, "added") {
+            o.push_str(&format!("    + {x}
+"));
+        }
+        for v in arr(st, "new_violations") {
+            let tag = if s(v, "truth") == "true" { "新たな違反" } else { "回答しだいで違反" };
+            o.push_str(&format!("    [{tag}] {}
+", s(v, "instance")));
+            if let Some(p) = v.get("proof") {
+                proof(p, 3, &mut o);
+            }
+        }
+        for x in strs(st, "resolved_violations") {
+            o.push_str(&format!("    [解消] {x}
+"));
+        }
+    }
+    if let Some(g) = r.get("goal") {
+        let h = match s(g, "holds") {
+            "true" => "成り立つ",
+            "false" => "成り立たない",
+            _ => "回答しだい",
+        };
+        o.push_str(&format!("
+ゴール {}: {h}
+", s(g, "goal")));
+        if let Some(p) = g.get("proof") {
+            proof(p, 1, &mut o);
+        }
+        why_not_lines(&arr(g, "why_not"), "  ", &mut o);
+    }
+    o.push_str(&format!("合計コスト {}
+", r["total_cost"]));
+    let holes = strs(r, "unanswered_holes");
+    if !holes.is_empty() {
+        o.push_str(&format!("未回答の hole: {}
+", holes.join(", ")));
+    }
+    o
+}
+
+pub fn plan(r: &J) -> String {
+    let mut o = String::new();
+    if r["found"] == J::Bool(true) {
+        let steps = strs(r, "steps");
+        if steps.is_empty() {
+            o.push_str(&format!("ゴール {} はすでに成り立っています
+", s(r, "goal")));
+        } else {
+            o.push_str(&format!("ゴール {} への行動列（コスト {}、{} 状態を調査）:
+", s(r, "goal"), r["cost"], r["explored"]));
+            for (i, x) in steps.iter().enumerate() {
+                o.push_str(&format!("  {}. {x}
+", i + 1));
+            }
+        }
+        if let Some(t) = r.get("trace") {
+            o.push_str("
+");
+            o.push_str(&verify_plan(t));
+        }
+    } else {
+        o.push_str(&format!("ゴール {} への行動列は見つかりません（{} 状態を調査）
+", s(r, "goal"), r["explored"]));
+        if !s(r, "reason").is_empty() {
+            o.push_str(&format!("  {}
+", s(r, "reason")));
+        }
     }
     o
 }

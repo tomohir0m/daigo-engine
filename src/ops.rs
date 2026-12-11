@@ -16,7 +16,8 @@ pub type Refined = std::collections::HashMap<PredId, std::collections::HashSet<B
 pub struct Session<'a> {
     pub kb: &'a Kb,
     pub syms: Arc<Syms>,
-    pub ext: Ext,
+    /// shared by the sessions of one query (plan states), so fetches are recorded once
+    pub ext: Arc<Ext>,
     pub answers: BTreeMap<String, Value>,
     pub valid_day: i32,
     pub budget: Budget,
@@ -72,9 +73,28 @@ pub fn check_value(ty: &TypeKind, v: &Value) -> Result<()> {
 impl<'a> Session<'a> {
     pub fn new(kb: &'a Kb, answers: BTreeMap<String, Value>, valid_at: Option<&str>, frozen: Option<Vec<FetchRecord>>, budget: Budget) -> Result<Session<'a>> {
         let syms = Arc::new(Syms::default());
-        let ext = Ext::new(kb, syms.clone(), frozen);
+        let ext = Arc::new(Ext::new(kb, syms.clone(), frozen));
         let valid = valid_at.map(|s| s.to_string()).unwrap_or_else(today);
         Ok(Session { kb, syms, ext, answers, valid_day: parse_date(&valid)?, budget, started: Instant::now(), resolved: Default::default(), frozen_resolved: None })
+    }
+
+    pub fn set_exec(&mut self, p: crate::ext::ExecPolicy) {
+        Arc::get_mut(&mut self.ext).expect("set before use").exec = p;
+    }
+
+    /// The same query (symbols, external data, answers, deadline) over another state of the knowledge base.
+    pub fn with_kb<'b>(&self, kb: &'b Kb) -> Session<'b> {
+        Session {
+            kb,
+            syms: self.syms.clone(),
+            ext: self.ext.clone(),
+            answers: self.answers.clone(),
+            valid_day: self.valid_day,
+            budget: self.budget.clone(),
+            started: self.started,
+            resolved: Default::default(),
+            frozen_resolved: self.frozen_resolved.clone(),
+        }
     }
 
     pub fn valid_at(&self) -> String {

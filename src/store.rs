@@ -43,6 +43,7 @@ fn kind_of(it: &Item) -> &'static str {
         Item::Assume(_) => "assume",
         Item::Hole(_) => "hole",
         Item::Bridge(_) => "bridge",
+        Item::Action(_) => "action",
         Item::Query(_) => "query",
     }
 }
@@ -54,6 +55,7 @@ pub fn strip_times(it: &Item) -> Item {
         Item::Rule(r) => Some(&mut r.meta),
         Item::Assume(a) => Some(&mut a.meta),
         Item::Constraint(c) => Some(&mut c.meta),
+        Item::Action(a) => Some(&mut a.meta),
         _ => None,
     };
     if let Some(m) = m {
@@ -147,6 +149,7 @@ impl Store {
                 Item::Rule(r) => Some(&mut r.meta),
                 Item::Assume(a) => Some(&mut a.meta),
                 Item::Constraint(c) => Some(&mut c.meta),
+                Item::Action(a) => Some(&mut a.meta),
                 _ => None,
             };
             if let Some(m) = m {
