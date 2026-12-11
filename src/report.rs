@@ -164,6 +164,9 @@ pub fn abduce(r: &J) -> String {
         o.push_str(&l!("decided without questions: {}\n" / "質問なしで決まります: {}\n", outcome(r.get("outcome").unwrap())));
     } else {
         o.push_str(&l!("not decided yet. Ask in this order (worst-case question cost {}):\n" / "結論はまだ決まりません。次の順に聞いてください（最悪の場合の質問コスト {}）:\n", r.get("worst_case_cost").and_then(|x| x.as_i64()).unwrap_or(0)));
+        if r.get("heuristic") == Some(&J::Bool(true)) {
+            o.push_str(ls("  (more than 10 holes matter, so this order is a greedy approximation and its cost may not be minimal)\n", "  （関係する hole が 10 個を超えるため、この順序は貪欲法による近似で、コストが最小とは限りません）\n"));
+        }
         for (i, q) in arr(r, "questions").iter().enumerate() {
             o.push_str(&l!("  {}. {} ({}, cost {}) {}\n" / "  {}. {}（{}、コスト {}）{}\n", i + 1, s(q, "hole"), s(q, "ty"), q.get("cost").and_then(|x| x.as_i64()).unwrap_or(1), s(q, "prompt")));
         }

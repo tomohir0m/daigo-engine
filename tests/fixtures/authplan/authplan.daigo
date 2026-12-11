@@ -1,0 +1,20 @@
+# Authority of action effects: a stronger action can lift a sealed rule a weaker one could not
+module authplan
+
+fact req("a")
+
+sealed rule r_hold [authority: statutory]:
+  deny(X) when req(X)
+    unless release(X)
+
+rule r_done:
+  done(X) when req(X)
+    unless deny(X)
+
+action soft_release(X) [cost: 1]:
+  pre req(X)
+  add release(X)
+
+action legal_release(X) [cost: 5, authority: statutory]:
+  pre req(X)
+  add release(X)

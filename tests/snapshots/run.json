@@ -322,6 +322,7 @@
           ],
           "determined": false,
           "goal": "ops.prod_guard.allow(\"req4\")",
+          "heuristic": false,
           "questions": [
             {
               "classes": [
@@ -568,6 +569,7 @@
           ],
           "determined": false,
           "goal": "ops.prod_guard.allow(\"req4\")",
+          "heuristic": false,
           "questions": [
             {
               "classes": [

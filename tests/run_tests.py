@@ -180,6 +180,11 @@ r = j("plan", 'sec.admin("bob")', K, *V)
 check("plan: 違反を避けて MFA → 管理者付与（コスト 4）", r["found"] and r["steps"] == ['ops.runbook.enable_mfa("bob")', 'ops.runbook.grant_role("bob", "admin")'] and r["cost"] == 4 and r["trace"]["verdict"] == "ok", r.get("steps"))
 r = j("plan", 'allow("req3")', K, *V, "--max-steps", "2")
 check("plan: 凍結された依頼は許可にできない", not r["found"], r.get("steps"))
+AP = "tests/fixtures/authplan"
+r = j("verify-plan", AP, "--step", 'soft_release("a")', "--step", 'legal_release("a")', "--goal", 'done("a")')
+check("verify_plan: 同じ事実を上位権限の行動で追加し直すと sealed が外れる", r["verdict"] == "ok" and r["steps"][1]["added"] == ['authplan.release("a")'], (r["verdict"], r["steps"][1]["added"]))
+r = j("plan", 'done("a")', AP)
+check("plan: 権限の違う同じ状態を同一視しない", r["found"] and r["steps"] == ['authplan.legal_release("a")'] and r["cost"] == 5, r.get("steps"))
 
 # ---------------------------------------------------------------- MCP server
 def mcp_session(msgs):
@@ -299,6 +304,8 @@ if HAS_L3:
 r = j("infer", "win(X)", "tests/fixtures/game")
 truth = {x["instance"]: x["truth"] for x in r["rows"]}
 check("ASP: win(c) はすべての安定モデルで成り立つ", r["backend"] == "asp" and truth.get('game.win("c")') == "true", truth)
+pf = next(x["proof"] for x in r["rows"] if x["instance"] == 'game.win("c")')
+check("ASP: 確定した結論はルールと事実の証明木を持つ", pf["by"] == "rule" and pf["id"] == "game.r_win" and pf["unless_absent"] == ['game.win("d")'] and 'fact:game.move("c", "d")' in proof_ids(pf, set()), pf)
 check("ASP: win(a), win(b) は一部のモデルだけ、win(d) はなし", truth.get('game.win("a")') == "some_models" and truth.get('game.win("b")') == "some_models" and 'game.win("d")' not in truth, truth)
 
 G = "tests/fixtures/graph"
@@ -314,6 +321,11 @@ r = j("abduce", 'cheap("n1", "n3")', G)
 q = r["questions"]
 check("abduce 整数: ?limit を 1 回聞けば決まる", [x["hole"] for x in q] == ["?limit"] and r["worst_case_cost"] == 1 and len(q[0]["classes"]) == 2, q)
 check("abduce: ゴールに効く条件だけを z3 に渡す", r["smt_checks"] <= 3, r["smt_checks"])
+check("abduce: hole が 10 個以下なら近似ではない", r["heuristic"] is False, r["heuristic"])
+r = j("abduce", 'ok("x")', "tests/fixtures/manyholes")
+check("abduce: 関係する hole が 10 個を超えると近似（heuristic）と明示", r["heuristic"] is True and len(r["questions"]) == 11, (r["heuristic"], len(r["questions"])))
+p = run("abduce", 'ok("x")', "tests/fixtures/manyholes")
+check("abduce: 近似であることを人向け表示にも出す", "greedy approximation" in p.stdout, p.stdout)
 
 r = j("abduce", 'ok("d1")', "tests/fixtures/resolver")
 check("resolver: ?approved はファイルから取得", r["resolved"] == {"?approved": "true"}, r["resolved"])

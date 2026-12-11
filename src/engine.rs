@@ -1281,6 +1281,7 @@ impl Compiled {
                 bail_code!(Code::SolverError, "unless forms a cycle, so ASP is used, which cannot handle unanswered holes ({})" / "unless の循環があるため ASP で解きますが、未回答の hole（{}）があると解けません", model.unknown_holes.iter().map(|h| self.hole_short(*h)).collect::<Vec<_>>().join(", "));
             }
             crate::asp::stable_into(self, cfg, &mut model)?;
+            self.justify_asp(cfg, &mut model);
             return Ok(model);
         }
         let conds = RefCell::new(BTreeSet::new());
@@ -1305,6 +1306,49 @@ impl Compiled {
         model.partial = stop.into_inner();
         model.tuples = model.c.rels.iter().map(|r| r.tuples.len() as u64).sum();
         Ok(model)
+    }
+
+    /// Rule derivations for the certain tuples the ASP solver reported: a tuple gets a firing whose positive
+    /// body is already justified and whose `unless` holds in no stable model; anything left stays `Asp`.
+    fn justify_asp(&self, cfg: &EvalCfg, model: &mut Model) {
+        let conds = RefCell::new(BTreeSet::new());
+        let steps = Cell::new(0u64);
+        let stop = RefCell::new(None);
+        loop {
+            let mut out = vec![];
+            {
+                let ctx = Ctx { comp: self, holes: cfg.holes, ext: cfg.ext, mode: Mode::Exact, pos_db: &model.c, neg_db: model.possible(), conds: &conds, steps: &steps, stop: &stop, limits: cfg.limits };
+                for (ri, r) in self.rules.iter().enumerate() {
+                    if r.item.as_ref().map_or(false, |it| cfg.disabled.contains(it)) {
+                        continue;
+                    }
+                    ctx.join(ri, 0, &mut vec![None; r.var_names.len()], &mut vec![], None, &mut out);
+                }
+            }
+            if stop.borrow().is_some() {
+                return;
+            }
+            let mut changed = false;
+            for (hp, t, d) in out {
+                let Deriv::Rule { rule, pos, .. } = &d else { continue };
+                let Some(i) = model.c.rels[hp as usize].get(&t) else { continue };
+                if !matches!(model.c.rels[hp as usize].deriv[i as usize], Deriv::Asp) {
+                    continue;
+                }
+                let body = self.rules[*rule as usize].body.iter().filter_map(|l| match l {
+                    CLit::Pos(a) => Some(a.pred),
+                    _ => None,
+                });
+                let ready = body.zip(pos.iter()).all(|(bp, &row)| self.preds[bp as usize].external || !matches!(model.c.rels[bp as usize].deriv[row as usize], Deriv::Asp));
+                if ready {
+                    model.c.rels[hp as usize].deriv[i as usize] = d;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
     }
 
     /// Hole conditions that can change whether any of `roots` (tuples of the possible model) holds:

@@ -152,7 +152,7 @@ daigo plan 'sec.admin("bob")' packs/iam_guard/kb --valid-at 2026-05-01
 
 - Verdicts: `ng` stops at the first failing step with a counterexample (proof of the new violation or unmet precondition); `unknown` means an unanswered hole decides the step; `ok` sets `requires_confirmation` if any step depends on unconfirmed assumptions.
 - Pre-existing violations: only violations newly introduced by the plan fail verification.
-- Authority: facts added by an action inherit the action's `authority` (default `team_rule`), so lower-authority actions cannot bypass `sealed` rules.
+- Authority: facts added by an action inherit the action's `authority` (default `team_rule`), so lower-authority actions cannot bypass `sealed` rules. Re-adding an existing fact with higher authority raises its authority, and `plan` treats states that differ only in authority as different.
 - Search: `plan` runs uniform-cost search over states with no hard violations, bounded by `--max-steps` (default `6`) and `--max-nodes`. Returned plans include their `verify-plan` output.
 - Replay: `--receipt` records the steps as well, so `replay` reproduces `verify-plan` offline.
 
@@ -226,7 +226,7 @@ The LLM only translates. Decisions, arithmetic, and proof trees come solely from
 - Schema generation: builds a JSON Schema directly from the knowledge base's exported predicates, holes, and actions, constraining predicate names, arities, enum values, and integer bounds at decode time.
 - Kernel verification and CEGIS: re-checks every field (names, arities, types, swapped known arguments, invented constants in goals, circular facts restating the goal, steps on non-`verify_plan` ops). Errors are returned to the LLM with closest candidates up to `--max-retries` (default `3`), stopping early if the LLM repeats itself.
 - Out-of-scope (`unanswerable`): returned immediately without retrying, so small models do not substitute a nearby entity.
-- Grounding: a translated fact is accepted as a `fact` only when its `quote` appears verbatim in the user text and every argument appears in the text. Paraphrases or missing quotes are downgraded to `assume(confirmed: false)`. Hole answers are applied only for literal numbers/strings; booleans are left to `abduce`.
+- Grounding: a translated fact is accepted as a `fact` only when its `quote` appears verbatim in the user text and every argument appears in that quote (ASCII alphanumeric values must match a whole token, so `prod` is not found in `product`). Paraphrases or missing quotes are downgraded to `assume(confirmed: false)`. Hole answers are applied only for literal numbers/strings; booleans are left to `abduce`.
 - Examples (`--examples`): JSONL few-shot examples are validated by the kernel on load so stale examples fail fast.
 - Summary (`--explain`): optional LLM summary of the kernel output; rejected if it mentions names or numbers absent from the result.
 - Replay: translated input is attached as module `l3.input`, so receipts replay offline without calling the LLM. `--save-input` exports the module; `--translate-only` skips execution.
@@ -370,8 +370,8 @@ query plan(executed("req4")) @budget(max_steps: 3)
 - Three-valued holes: comparisons mentioning unanswered holes evaluate to unknown. Conclusions are `true`, `false`, or `unknown` (pruned with `z3` so impossible branches are dropped).
 - `sealed` rules: an `unless` on a `sealed` rule only fires on derivations backed by facts and rules at or above its authority level. Lower-authority attempts are ignored at runtime and flagged as errors by `audit`.
 - Unconfirmed assumptions: a conclusion sets `requires_confirmation` when removing unconfirmed assumptions breaks its derivation.
-- Non-stratified negation: cyclic `unless` programs are delegated to `clingo` under stable-model semantics (cautious = `true`, brave-only = `unknown`).
-- `abduce`: slices ground hole comparisons to those relevant to the goal/constraints, enumerates consistent truth patterns with `z3`, evaluates branches in parallel (`rayon`), merges equivalent answers, and builds a decision tree minimizing worst-case question cost. Irrelevant holes are never asked.
+- Non-stratified negation: cyclic `unless` programs are delegated to `clingo` under stable-model semantics (cautious = `true`, brave-only = `unknown`). Proofs of `true` conclusions are rebuilt as rule trees from a firing whose `unless` holds in no stable model; a conclusion with no such single firing keeps `by: "asp"`.
+- `abduce`: slices ground hole comparisons to those relevant to the goal/constraints, enumerates consistent truth patterns with `z3`, evaluates branches in parallel (`rayon`), merges equivalent answers, and builds a decision tree minimizing worst-case question cost. With more than 10 relevant holes the order is chosen greedily (entropy reduction per cost) and the output sets `heuristic: true`. Irrelevant holes are never asked.
 - `diagnose`: MUS is computed via deletion filtering on the native kernel. MCS uses `clingo` optimization with costs: unconfirmed assumption `1`, confirmed assumption `3`, fact `5`, rule `10 + 10 * authority`. `sealed` rules and bridges are never removed; soft constraints are minimized at lower priority.
 - `priority`: tie-breaks equal-cost MCS solutions (drops lower priority first), orders soft constraints within the same authority, and warns on `priority_inversion` in `audit` when an exception rule has lower priority than the rule it overrides.
 - Budgets: hitting `timeout_ms` or `max_nodes` stops cleanly with `status: "partial"`.
@@ -383,7 +383,7 @@ Four modules (`sec.core`, `ops.prod_guard`, `data.ctx`, `ops.runbook`) plus two 
 ## Tests
 
 - Unit tests (`cargo test`): 14 tests (13 without `l3`).
-- End-to-end tests (`tests/run_tests.py`): 193 tests (172 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (167 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/` (English), checks that `--lang en` and `--lang ja` give the same JSON shape and exit codes, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
+- End-to-end tests (`tests/run_tests.py`): 199 tests (178 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (170 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/` (English), checks that `--lang en` and `--lang ja` give the same JSON shape and exit codes, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
 
 ## Not yet implemented
 

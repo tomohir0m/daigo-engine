@@ -422,11 +422,25 @@ fn numbers(text: &str) -> BTreeSet<i64> {
     out
 }
 
+/// `needle` occurs in `text`, and an ASCII alphanumeric edge of it is not glued to more ASCII letters, digits or `_`.
+fn contains_token(text: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let word = |c: Option<char>| c.map_or(false, |c| c.is_ascii_alphanumeric() || c == '_');
+    let (first, last) = (needle.chars().next(), needle.chars().last());
+    text.match_indices(needle).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + needle.len()..].chars().next();
+        !(word(first) && word(before)) && !(word(last) && word(after))
+    })
+}
+
 fn grounded(v: &Value, text: &str, nums: &BTreeSet<i64>) -> bool {
     match v {
-        Value::Str(s) => !s.trim().is_empty() && text.contains(&norm(s)),
+        Value::Str(s) => !s.trim().is_empty() && contains_token(text, &norm(s)),
         Value::Int(i) => nums.contains(i),
-        Value::Date(d) => text.contains(d) || text.contains(&d.replace('-', "/")),
+        Value::Date(d) => contains_token(text, d) || contains_token(text, &d.replace('-', "/")),
         Value::Bool(_) => false,
     }
 }
@@ -570,12 +584,14 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         }
         let quote = f.get("quote").and_then(|q| q.as_str()).unwrap_or("").to_string();
         let quote_ok = !quote.trim().is_empty() && text.contains(&norm(&quote));
+        // each value must appear in the quoted evidence itself, not just somewhere in the input
+        let (qt, qn) = (norm(&quote), numbers(&norm(&quote)));
         let missing: Vec<String> = atom
             .args
             .iter()
             .zip(&v.inputs[i].params)
             .filter_map(|(t, (pn, _))| match t {
-                Term::Const { value } if !grounded(value, &text, &nums) => Some(format!("{pn}={}", value_text(value))),
+                Term::Const { value } if !grounded(value, &qt, &qn) => Some(format!("{pn}={}", value_text(value))),
                 _ => None,
             })
             .collect();
@@ -611,7 +627,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
             Some(ls("the quoted evidence is not in the input", "根拠の引用が入力にありません").to_string())
         } else if matches!(value, Value::Bool(_)) {
             Some(ls("a true/false answer inferred from text needs confirmation", "真偽の答えは文章からの推定になるため、確認が必要です").to_string())
-        } else if !grounded(&value, &text, &nums) {
+        } else if !grounded(&value, &norm(&quote), &numbers(&norm(&quote))) {
             Some(l!("value {} is not in the input" / "値 {} が入力にありません", value_text(&value)))
         } else {
             None
@@ -873,6 +889,13 @@ mod tests {
         assert!(numbers(&t).contains(&1200));
         assert!(grounded(&Value::Str("REQ6".into()), &t, &numbers(&t)));
         assert!(!grounded(&Value::Bool(true), &t, &numbers(&t)));
+        let t = norm("product の req10 と 依頼req7、2026-05-01");
+        assert!(!grounded(&Value::Str("prod".into()), &t, &numbers(&t)));
+        assert!(!grounded(&Value::Str("req1".into()), &t, &numbers(&t)));
+        assert!(grounded(&Value::Str("req10".into()), &t, &numbers(&t)));
+        assert!(grounded(&Value::Str("req7".into()), &t, &numbers(&t)));
+        assert!(grounded(&Value::Str("依頼".into()), &t, &numbers(&t)));
+        assert!(!grounded(&Value::Date("2026-05-0".into()), &t, &numbers(&t)));
         assert_eq!(nearest("ops.alow", ["ops.allow".to_string(), "ops.deny".to_string()].iter())[0], "ops.allow");
     }
 }

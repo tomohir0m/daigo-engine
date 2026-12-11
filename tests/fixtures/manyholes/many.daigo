@@ -1,0 +1,17 @@
+# More than 10 relevant holes: the question order falls back to a greedy choice
+module manyholes
+
+hole ?h1 : bool @ask("check 1?") @cost(2)
+hole ?h2 : bool @ask("check 2?") @cost(3)
+hole ?h3 : bool @ask("check 3?") @cost(1)
+hole ?h4 : bool @ask("check 4?") @cost(2)
+hole ?h5 : bool @ask("check 5?") @cost(3)
+hole ?h6 : bool @ask("check 6?") @cost(1)
+hole ?h7 : bool @ask("check 7?") @cost(2)
+hole ?h8 : bool @ask("check 8?") @cost(3)
+hole ?h9 : bool @ask("check 9?") @cost(1)
+hole ?h10 : bool @ask("check 10?") @cost(2)
+hole ?h11 : bool @ask("check 11?") @cost(3)
+
+fact item("x")
+rule r_ok: ok(X) when item(X), ?h1 == true, ?h2 == true, ?h3 == true, ?h4 == true, ?h5 == true, ?h6 == true, ?h7 == true, ?h8 == true, ?h9 == true, ?h10 == true, ?h11 == true

@@ -141,12 +141,14 @@ fn apply(kb: &mut Kb, c: &Call, step: usize) -> (Vec<String>, Vec<String>) {
     for x in &c.act.a.add {
         let atom = ground(x, &c.act.a.params, &c.args);
         let t = atom_text(&atom);
-        if kb.facts.iter().any(|f| atom_text(&f.fact.atom) == t) {
-            continue;
-        }
-        let meta = Meta { src: Some(Source { source_id: "plan".into(), location: Some(format!("step{step} {}", c.text)), license: None }), ..Default::default() };
         let auth = c.act.a.authority.clone().unwrap_or_else(|| "team_rule".into());
         let level = kb.level(&auth).unwrap_or(0);
+        // already there with at least this authority: nothing changes; otherwise the stronger copy replaces it
+        if kb.facts.iter().any(|f| atom_text(&f.fact.atom) == t && f.level >= level) {
+            continue;
+        }
+        kb.facts.retain(|f| atom_text(&f.fact.atom) != t);
+        let meta = Meta { src: Some(Source { source_id: "plan".into(), location: Some(format!("step{step} {}", c.text)), license: None }), ..Default::default() };
         kb.facts.push(KFact { id: format!("plan:{step}:{t}"), module: c.act.module.clone(), fact: Fact { atom, authority: Some(auth), meta }, level });
         added.push(t);
     }
@@ -155,7 +157,7 @@ fn apply(kb: &mut Kb, c: &Call, step: usize) -> (Vec<String>, Vec<String>) {
 }
 
 fn state_key(kb: &Kb) -> Vec<String> {
-    let mut v: Vec<String> = kb.facts.iter().map(|f| atom_text(&f.fact.atom)).chain(kb.assumes.iter().map(|a| format!("?{}", atom_text(&a.a.atom)))).collect();
+    let mut v: Vec<String> = kb.facts.iter().map(|f| format!("{}@{}", atom_text(&f.fact.atom), f.level)).chain(kb.assumes.iter().map(|a| format!("?{}", atom_text(&a.a.atom)))).collect();
     v.sort();
     v
 }

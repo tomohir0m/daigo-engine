@@ -65,6 +65,9 @@ pub struct AbduceOut {
     pub tree: Option<Tree>,
     pub branches: Vec<Branch>,
     pub worst_case_cost: i64,
+    /// true when more than 10 holes matter: the question order is then chosen greedily
+    /// (outcome-entropy reduction per cost) and worst_case_cost may not be the minimum
+    pub heuristic: bool,
     pub smt_checks: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_reason: Option<String>,
@@ -450,6 +453,7 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
         tree: None,
         branches: vec![],
         worst_case_cost: 0,
+        heuristic: false,
         smt_checks: 0,
         partial_reason: None,
     };
@@ -619,6 +623,7 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
     let all: Vec<usize> = (0..leaves.len()).collect();
     let (worst, _, root) = if leaves.is_empty() { (0, 0, Node::Mixed(vec![])) } else { ctx.solve(&all) };
     out.worst_case_cost = worst;
+    out.heuristic = !ctx.exhaustive && !leaves.is_empty();
     fn build(n: &Node, rel: &[usize], cls: &[Vec<(Vec<bool>, String, String)>], names: &[String], costs: &[i64], outs: &[Outcome], order: &mut Vec<usize>) -> Tree {
         match n {
             Node::Leaf(o) => Tree::Outcome { outcome: outs[*o].clone() },

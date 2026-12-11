@@ -14,6 +14,10 @@
         "goal": {
           "type": "string"
         },
+        "heuristic": {
+          "description": "true when more than 10 holes matter: the question order is then chosen greedily\n(outcome-entropy reduction per cost) and worst_case_cost may not be the minimum",
+          "type": "boolean"
+        },
         "outcome": {
           "anyOf": [
             {
@@ -80,6 +84,7 @@
         "resolved",
         "branches",
         "worst_case_cost",
+        "heuristic",
         "smt_checks"
       ],
       "type": "object"
