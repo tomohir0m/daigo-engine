@@ -4,4 +4,4 @@ set -e
 export PATH=/root/.cargo/bin:$PATH
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/root/daigo-target}
 cd "$(dirname "$0")/.."
-cargo build --release
+cargo build --release "$@"

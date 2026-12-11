@@ -78,6 +78,7 @@ impl std::fmt::Display for Coded {
 impl std::error::Error for Coded {}
 
 /// `return Err(...)` with a code.
+#[macro_export]
 macro_rules! bail_code {
     ($c:expr, $($t:tt)*) => {
         return Err($crate::contract::coded($c, format!($($t)*)))
@@ -85,6 +86,7 @@ macro_rules! bail_code {
 }
 
 /// An error with a code.
+#[macro_export]
 macro_rules! err_code {
     ($c:expr, $($t:tt)*) => {
         $crate::contract::coded($c, format!($($t)*))
@@ -246,6 +248,7 @@ pub fn schemas() -> BTreeMap<String, J> {
     envelope_schema!(m, "store.assert", StoreWrite);
     envelope_schema!(m, "store.retract", StoreWrite);
     envelope_schema!(m, "keygen", KeygenOut);
+    #[cfg(feature = "l3")]
     envelope_schema!(m, "ask", crate::gateway::AskOut);
     m.insert("error".into(), pin(output_schema::<ErrorEnvelope>(), "error"));
     for (name, s) in [("ir", schemars::schema_for!(crate::ir::Program)), ("receipt", schemars::schema_for!(crate::receipt::Receipt))] {

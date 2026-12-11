@@ -464,6 +464,7 @@ pub fn plan(r: &J) -> String {
     o
 }
 
+#[cfg(feature = "l3")]
 pub fn ask(r: &J) -> String {
     let mut o = String::new();
     let tries = arr(r, "attempts");

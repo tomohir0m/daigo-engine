@@ -5,6 +5,15 @@ edition = "2021"
 license = "Apache-2.0"
 description = "DaigoEngine: deterministic reasoning kernel"
 
+[features]
+default = ["l3"]
+# natural-language gateway (daigo ask) and its HTTP client
+l3 = ["dep:ureq"]
+
+[lib]
+name = "daigo_engine"
+path = "src/lib.rs"
+
 [[bin]]
 name = "daigo"
 path = "src/main.rs"
@@ -21,7 +30,7 @@ rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rayon = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-ureq = "2"
+ureq = { version = "2", optional = true }
 schemars = "1"
 
 [profile.release]

@@ -1,24 +1,11 @@
-#[macro_use]
-mod contract;
-mod abduce;
-mod asp;
-mod audit;
-mod diagnose;
-mod diff;
-mod engine;
-mod ext;
-mod gateway;
-mod ir;
-mod kb;
+//! The `daigo` command: CLI, MCP server and the Japanese text reports on top of the library.
+
 mod mcp;
-mod ops;
-mod plan;
-mod receipt;
 mod report;
-mod smt;
-mod store;
-mod syntax;
-mod util;
+
+#[cfg(feature = "l3")]
+use daigo_engine::gateway;
+use daigo_engine::{contract, diff, err_code, ext, ir, kb, ops, receipt, store, syntax};
 
 use contract::{Code, CodeExt};
 use anyhow::{anyhow, bail, Result};
@@ -127,6 +114,7 @@ enum Cmd {
         c: Common,
     },
     /// 自然言語の質問を LLM で IR に翻訳し、カーネルで確かめてから実行する（L3）
+    #[cfg(feature = "l3")]
     Ask {
         /// 質問や依頼の文章（- なら標準入力から読む）
         text: String,
@@ -414,6 +402,7 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
     Ok((result, rcpt))
 }
 
+#[cfg(feature = "l3")]
 #[allow(clippy::too_many_arguments)]
 fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, translate_only: bool, explain: bool, save: Option<&std::path::Path>, examples: Option<&std::path::Path>) -> Result<i32> {
     if text.is_empty() {
@@ -599,6 +588,7 @@ fn real_main() -> Result<i32> {
         }
         Cmd::Plan { goal, max_steps, c } => return one_op(&c, QueryOp::Plan, Some(&goal), &[], &Budget { max_steps, ..Default::default() }),
         Cmd::Serve { mcp: _, c } => mcp::serve(&c)?,
+        #[cfg(feature = "l3")]
         Cmd::Ask { text, llm, llm_url, llm_timeout_ms, max_retries, translate_only, explain, save_input, examples, c } => {
             let text = if text == "-" {
                 let mut s = String::new();

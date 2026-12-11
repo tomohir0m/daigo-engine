@@ -22,10 +22,23 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 | 証跡 | `src/receipt.rs`（Receipt、ed25519 署名、再生） |
 | CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
 | MCP | `src/mcp.rs`（JSON-RPC 2.0、標準入出力） |
-| L3 | `src/gateway.rs`（翻訳、グラウンディング、CEGIS、要約の照合） |
+| L3 | `src/gateway.rs`（翻訳、グラウンディング、CEGIS、要約の照合）。cargo feature `l3` |
 | 契約 | `src/contract.rs`（JSON の版、エラーコード、終了コード、JSON Schema）、`schemas/` |
 
 カーネル（L0〜L2）は LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
+
+クレート `daigo-engine` は、ライブラリ（`src/lib.rs`、`daigo_engine`）とコマンド `daigo`（`src/main.rs`）からなります。CLI、MCP サーバー、日本語の表示はコマンドの側にあり、そのほかはライブラリにあります。
+
+- `cargo install daigo-engine` で `daigo` コマンドが入ります。
+- ライブラリの API は、当面 0.x の不安定な扱いです。ほかのリポジトリからは、CLI の `--json`、MCP、IR、Receipt を使ってください（「互換性の方針」を参照）。
+
+### cargo feature
+
+| feature | 既定 | 内容 |
+| --- | --- | --- |
+| `l3` | 有効 | `daigo ask`（自然言語ゲートウェイ）と、LLM を呼ぶ HTTP クライアント（ureq、TLS） |
+
+`--no-default-features` でビルドすると、HTTP と TLS の依存がない軽いコアになります（`daigo` の大きさは 11.3 MB → 8.3 MB）。このとき `daigo ask` はなく、呼ぶと `usage` のエラーになります。
 
 ## 環境
 
@@ -38,7 +51,7 @@ daigo ディストリビューション（WSL）の中に、次のものを入�
 ビルドの成果物は WSL 側の `/root/daigo-target` に置きます。
 
 ```sh
-sh scripts/build.sh     # ビルド
+sh scripts/build.sh     # ビルド（cargo の引数を渡せる。例: --no-default-features）
 sh scripts/test.sh      # 単体テストとエンドツーエンドテスト
 alias daigo=/root/daigo-target/release/daigo
 ```
@@ -141,7 +154,7 @@ daigo serve --mcp packs/iam_guard/kb [--db store.db] [--receipt --sign key]
 
 各ツールは `answers`（hole への回答）と `valid_at` を受け取ります。結果は、日本語の説明（`content`）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
 
-MCP クライアントの設定例:
+MCP クライアントの設定例（`mcpServers` の形式で設定するクライアントの場合）:
 
 ```json
 { "mcpServers": { "daigo": { "command": "daigo", "args": ["serve", "--mcp", "/path/to/kb"] } } }
@@ -262,7 +275,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 - `op` は照会の操作（infer、abduce、diagnose、audit、verify_plan、plan）だけに付きます。
 - `receipt` と `receipt_path` は `--receipt` のときだけ付きます。
 - `run` は `{"schema": "daigo.run/1", "result": {"results": [各照会の JSON, ...]}}` です。
-- 版つきの JSON を出すコマンドは、照会の操作のほか `ask`、`diff`、`replay`、`run`、`store load / assert / retract / log`、`keygen` です。`parse` は IR そのもの（`ir_version` つき）を出します。
+- 版つきの JSON を出すコマンドは、照会の操作のほか `ask`（`l3` のとき）、`diff`、`replay`、`run`、`store load / assert / retract / log`、`keygen` です。`parse` は IR そのもの（`ir_version` つき）を出します。
 - `daigo schema` でスキーマの一覧を、`daigo schema infer` で 1 つを、`daigo schema --out schemas` ですべてを書き出せます。
 - 新しい版の IR や Receipt を古いエンジンに渡すと、`unsupported_version` で止まります。
 
@@ -409,11 +422,11 @@ query plan(executed("req4")) @budget(max_steps: 3)
 
 ## テスト
 
-- **単体テスト:** `cargo test`、13 件。
+- **単体テスト:** `cargo test`、13 件（`l3` なしでは 12 件）。
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、125 件。Python の `jsonschema` を使います。
+- **エンドツーエンド:** `tests/run_tests.py`、125 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 104 件です（`DAIGO=パス python3 tests/run_tests.py`）。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
