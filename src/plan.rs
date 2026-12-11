@@ -2,6 +2,7 @@
 //! A state is the set of facts; an action removes `del` and adds `add`, then everything is re-derived.
 //! Hard constraints are invariants: a step may not introduce a violation that the start state did not have.
 
+use crate::lang::ls;
 use crate::contract::{Code, CodeExt};
 use crate::diagnose::{why_not, Attempt};
 use crate::engine::*;
@@ -98,13 +99,13 @@ struct Call {
 fn call(kb: &Kb, a: &Atom) -> Result<Call> {
     let act = kb.find_action(&a.pred).code(Code::InvalidGoal)?.clone();
     if a.args.len() != act.a.params.len() {
-        bail_code!(Code::InvalidGoal, "{} の引数は {} 個です（{}）", act.id, act.a.params.len(), act.a.params.join(", "));
+        bail_code!(Code::InvalidGoal, "{} takes {} argument(s) ({})" / "{} の引数は {} 個です（{}）", act.id, act.a.params.len(), act.a.params.join(", "));
     }
     let mut args = vec![];
     for t in &a.args {
         match t {
             Term::Const { value } => args.push(value.clone()),
-            _ => bail_code!(Code::InvalidGoal, "{}: 行動の引数には値を書いてください", atom_text(a)),
+            _ => bail_code!(Code::InvalidGoal, "{}: action arguments must be values" / "{}: 行動の引数には値を書いてください", atom_text(a)),
         }
     }
     let text = atom_text(&Atom { pred: act.id.clone(), args: a.args.clone() });
@@ -211,7 +212,7 @@ impl State<'_> {
 
     fn pre(&self, c: &Call) -> Result<(String, bool, Option<ProofNode>, Vec<Attempt>)> {
         let Some(&pid) = self.comp.pred_ids.get(&c.act.pre_pred) else {
-            return Ok(("false".into(), false, None, vec![Attempt { rule: c.act.id.clone(), stopped_at: String::new(), reason: "この時点で有効な行動ではありません".into(), blockers: vec![] }]));
+            return Ok(("false".into(), false, None, vec![Attempt { rule: c.act.id.clone(), stopped_at: String::new(), reason: ls("the action is not valid at this time", "この時点で有効な行動ではありません").into(), blockers: vec![] }]));
         };
         let t: Vec<V> = c.args.iter().map(|v| self.comp.syms.to_v(v)).collect::<Result<_>>()?;
         if let Some(i) = self.model.c.rels[pid as usize].get(&t) {
@@ -299,12 +300,12 @@ pub fn verify_plan(s: &Session, steps: &[Atom], goal_atom: Option<&Atom>) -> Res
         if pre == "false" {
             out.verdict = "ng".into();
             out.failed_at = Some(n);
-            out.reason = Some(format!("手順 {n} の {} の前提が成り立ちません", c.text));
+            out.reason = Some(l!("step {n}: the precondition of {} does not hold" / "手順 {n} の {} の前提が成り立ちません", c.text));
             out.steps.push(so);
             break;
         }
         if pre == "unknown" {
-            unknown(&mut out, format!("手順 {n} の {} の前提は未回答の hole しだいです", c.text));
+            unknown(&mut out, l!("step {n}: the precondition of {} depends on unanswered holes" / "手順 {n} の {} の前提は未回答の hole しだいです", c.text));
         }
         let (added, removed) = apply(&mut kb, &c, n);
         so.added = added;
@@ -333,11 +334,11 @@ pub fn verify_plan(s: &Session, steps: &[Atom], goal_atom: Option<&Atom>) -> Res
         if bad {
             out.verdict = "ng".into();
             out.failed_at = Some(n);
-            out.reason = Some(format!("手順 {n} の {} で絶対制約に違反します", c.text));
+            out.reason = Some(l!("step {n}: {} violates a hard constraint" / "手順 {n} の {} で絶対制約に違反します", c.text));
             break;
         }
         if maybe_bad {
-            unknown(&mut out, format!("手順 {n} の {} で、回答しだいで絶対制約に違反します", c.text));
+            unknown(&mut out, l!("step {n}: {} may violate a hard constraint, depending on answers" / "手順 {n} の {} で、回答しだいで絶対制約に違反します", c.text));
         }
     }
     if let (Some(g), None) = (goal_atom, out.failed_at) {
@@ -346,15 +347,15 @@ pub fn verify_plan(s: &Session, steps: &[Atom], goal_atom: Option<&Atom>) -> Res
         match go.holds.as_str() {
             "false" => {
                 out.verdict = "ng".into();
-                out.reason = Some(format!("すべての手順のあとでも {} が成り立ちません", go.goal));
+                out.reason = Some(l!("{} does not hold after all steps" / "すべての手順のあとでも {} が成り立ちません", go.goal));
             }
-            "unknown" => unknown(&mut out, format!("{} が成り立つかは未回答の hole しだいです", go.goal)),
+            "unknown" => unknown(&mut out, l!("whether {} holds depends on unanswered holes" / "{} が成り立つかは未回答の hole しだいです", go.goal)),
             _ => {}
         }
         out.goal = Some(go);
     }
     if out.verdict == "ok" && out.requires_confirmation {
-        out.reason = Some("未確認の仮定に依存する前提があります。確認してから実行してください".into());
+        out.reason = Some(ls("a precondition depends on unconfirmed assumptions; confirm them before running", "未確認の仮定に依存する前提があります。確認してから実行してください").into());
     }
     out.unanswered_holes = holes.into_iter().collect();
     if !partial.is_empty() {
@@ -381,7 +382,7 @@ pub fn plan(s: &Session, goal_atom: &Atom, max_steps: usize) -> Result<PlanOut> 
     while let Some(Reverse((cost, depth, id))) = heap.pop() {
         if out.explored >= max_nodes || limits.deadline.map_or(false, |d| std::time::Instant::now() > d) {
             out.status = "partial".into();
-            out.reason = Some(format!("探索の上限（{} 状態）に達しました", out.explored));
+            out.reason = Some(l!("search limit reached ({} states)" / "探索の上限（{} 状態）に達しました", out.explored));
             return Ok(out);
         }
         out.explored += 1;
@@ -435,6 +436,6 @@ pub fn plan(s: &Session, goal_atom: &Atom, max_steps: usize) -> Result<PlanOut> 
             heap.push(Reverse((nc, depth + 1, nodes.len() - 1)));
         }
     }
-    out.reason = Some(format!("{max_steps} 手以内で、絶対制約に違反せずにゴールへ届く行動列はありません"));
+    out.reason = Some(l!("no sequence of at most {max_steps} actions reaches the goal without violating hard constraints" / "{max_steps} 手以内で、絶対制約に違反せずにゴールへ届く行動列はありません"));
     Ok(out)
 }

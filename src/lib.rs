@@ -7,6 +7,8 @@
 //! Features: `l3` (default) adds the natural-language gateway (`gateway`) and its HTTP client.
 
 #[macro_use]
+pub mod lang;
+#[macro_use]
 pub mod contract;
 pub mod abduce;
 pub mod asp;

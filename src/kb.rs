@@ -2,7 +2,7 @@
 
 use crate::ir::*;
 use crate::syntax::atom_text;
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const DEFAULT_AUTHORITIES: [&str; 4] = ["llm_assumed", "team_rule", "corporate_policy", "statutory"];
@@ -104,7 +104,7 @@ impl Kb {
             .iter()
             .position(|a| a == name)
             .map(|p| p as u8)
-            .ok_or_else(|| anyhow!("権限 {name} は定義されていません（{}）", self.authorities.join(" < ")))
+            .ok_or_else(|| tanyhow!("authority {name} is not defined ({})" / "権限 {name} は定義されていません（{}）", self.authorities.join(" < ")))
     }
     pub fn level_name(&self, l: u8) -> String {
         self.authorities.get(l as usize).cloned().unwrap_or_else(|| "fact".into())
@@ -118,8 +118,8 @@ impl Kb {
         let hits: Vec<&String> = self.holes.keys().filter(|k| k.rsplit('.').next() == Some(name)).collect();
         match hits.len() {
             1 => Ok(hits[0].clone()),
-            0 => bail!("?{name} という hole はありません"),
-            _ => bail!("?{name} は複数のモジュールにあります。モジュール名を付けてください"),
+            0 => tbail!("there is no hole ?{name}" / "?{name} という hole はありません"),
+            _ => tbail!("?{name} exists in several modules; qualify it with the module name" / "?{name} は複数のモジュールにあります。モジュール名を付けてください"),
         }
     }
     /// Qualifies a goal written by a user: unqualified names resolve when exactly one module defines them.
@@ -145,8 +145,8 @@ impl Kb {
         let hits: Vec<&KAction> = self.actions.iter().filter(|a| a.id.ends_with(&format!(".{name}"))).collect();
         match hits.len() {
             1 => Ok(hits[0]),
-            0 => bail!("行動 {name} はありません（{}）", self.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")),
-            _ => bail!("行動 {name} は複数のモジュールにあります。モジュール名を付けてください"),
+            0 => tbail!("there is no action {name} ({})" / "行動 {name} はありません（{}）", self.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => tbail!("action {name} exists in several modules; qualify it with the module name" / "行動 {name} は複数のモジュールにあります。モジュール名を付けてください"),
         }
     }
 
@@ -163,13 +163,13 @@ impl Kb {
             }
             match hits.len() {
                 1 => hits[0].clone(),
-                0 => bail!("述語 {} はどのモジュールにもありません", a.pred),
-                _ => bail!("述語 {} は複数のモジュールにあります（{}）。モジュール名を付けてください", a.pred, hits.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
+                0 => tbail!("predicate {} is not in any module" / "述語 {} はどのモジュールにもありません", a.pred),
+                _ => tbail!("predicate {} exists in several modules ({}); qualify it with the module name" / "述語 {} は複数のモジュールにあります（{}）。モジュール名を付けてください", a.pred, hits.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
             }
         };
         for t in &a.args {
             if matches!(t, Term::Hole { .. } | Term::Arith { .. }) {
-                bail!("ゴールの引数には値か変数だけを書いてください");
+                tbail!("goal arguments must be values or variables" / "ゴールの引数には値か変数だけを書いてください");
             }
         }
         Ok(Atom { pred: name, args: a.args.clone() })
@@ -236,9 +236,9 @@ impl<'a> Ctx<'a> {
         match name.rsplit_once('.') {
             None => Ok(format!("{}.{}", self.module.name, name)),
             Some((prefix, base)) => {
-                let m = self.target_module(prefix).ok_or_else(|| anyhow!("モジュール {}: {prefix} は import されていません（{name}）", self.module.name))?;
+                let m = self.target_module(prefix).ok_or_else(|| tanyhow!("module {}: {prefix} is not imported ({name})" / "モジュール {}: {prefix} は import されていません（{name}）", self.module.name))?;
                 if m.name != self.module.name && !m.exports.iter().any(|e| e == base) {
-                    bail!("モジュール {}: {} は {base} を export していません", self.module.name, m.name);
+                    tbail!("module {}: {} does not export {base}" / "モジュール {}: {} は {base} を export していません", self.module.name, m.name);
                 }
                 Ok(format!("{}.{}", m.name, base))
             }
@@ -252,7 +252,7 @@ impl<'a> Ctx<'a> {
         match name.rsplit_once('.') {
             None => Ok(format!("{}.{}", self.module.name, name)),
             Some((prefix, base)) => {
-                let m = self.target_module(prefix).ok_or_else(|| anyhow!("モジュール {}: 型 {name} の {prefix} は import されていません", self.module.name))?;
+                let m = self.target_module(prefix).ok_or_else(|| tanyhow!("module {}: {prefix} in type {name} is not imported" / "モジュール {}: 型 {name} の {prefix} は import されていません", self.module.name))?;
                 Ok(format!("{}.{}", m.name, base))
             }
         }
@@ -262,7 +262,7 @@ impl<'a> Ctx<'a> {
         Ok(match t {
             Term::Hole { name } => {
                 if name.contains('.') {
-                    bail!("hole は自分のモジュールのものだけ使えます: ?{name}");
+                    tbail!("a module can only use its own holes: ?{name}" / "hole は自分のモジュールのものだけ使えます: ?{name}");
                 }
                 Term::Hole { name: format!("{}.{}", self.module.name, name) }
             }
@@ -291,7 +291,7 @@ fn check_validity(m: &Meta, what: &str) -> Result<()> {
     if let Some(v) = &m.valid {
         if let (Some(f), Some(t)) = (&v.from, &v.to) {
             if f > t {
-                bail!("{what}: 有効期間の始まり {f} が終わり {t} より後です");
+                tbail!("{what}: validity starts at {f}, after it ends at {t}" / "{what}: 有効期間の始まり {f} が終わり {t} より後です");
             }
         }
     }
@@ -302,7 +302,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
     let mut by_name: BTreeMap<String, &Module> = BTreeMap::new();
     for m in &prog.modules {
         if by_name.insert(m.name.clone(), m).is_some() {
-            bail!("モジュール {} が 2 回定義されています", m.name);
+            tbail!("module {} is defined twice" / "モジュール {} が 2 回定義されています", m.name);
         }
     }
     // authority order: every module that declares one must agree
@@ -313,7 +313,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
         }
         match &authorities {
             None => authorities = Some(m.authorities.clone()),
-            Some(a) if *a != m.authorities => bail!("モジュール {} の authority の順序が他のモジュールと違います", m.name),
+            Some(a) if *a != m.authorities => tbail!("module {} orders authorities differently from other modules" / "モジュール {} の authority の順序が他のモジュールと違います", m.name),
             _ => {}
         }
     }
@@ -336,11 +336,11 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
     // imports and types first
     for m in &prog.modules {
         for im in &m.imports {
-            let t = by_name.get(&im.module).ok_or_else(|| anyhow!("モジュール {}: import する {} が読み込まれていません", m.name, im.module))?;
+            let t = by_name.get(&im.module).ok_or_else(|| tanyhow!("module {}: imported module {} is not loaded" / "モジュール {}: import する {} が読み込まれていません", m.name, im.module))?;
             if let Some(req) = &im.version {
                 let have = t.version.clone().unwrap_or_else(|| "0.0.0".into());
                 if !version_ok(&have, req) {
-                    bail!("モジュール {}: {} {req} が必要ですが、読み込まれたのは {have} です", m.name, im.module);
+                    tbail!("module {}: requires {} {req}, but {have} is loaded" / "モジュール {}: {} {req} が必要ですが、読み込まれたのは {have} です", m.name, im.module);
                 }
             }
         }
@@ -348,7 +348,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
             if let Item::Type(t) = it {
                 let q = format!("{}.{}", m.name, t.name);
                 if kb.types.insert(q.clone(), t.def.clone()).is_some() {
-                    bail!("型 {q} が 2 回定義されています");
+                    tbail!("type {q} is defined twice" / "型 {q} が 2 回定義されています");
                 }
             }
         }
@@ -361,7 +361,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
             "str" => TypeKind::Str,
             "id" => TypeKind::Id,
             "date" => TypeKind::Date,
-            _ => kb.types.get(q).cloned().ok_or_else(|| anyhow!("型 {q} は定義されていません"))?,
+            _ => kb.types.get(q).cloned().ok_or_else(|| tanyhow!("type {q} is not defined" / "型 {q} は定義されていません"))?,
         })
     };
     let mut rule_ids = BTreeSet::new();
@@ -379,7 +379,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                         params.push((pa.name.clone(), tn.clone(), lookup_type(&kb, &tn)?));
                     }
                     if kb.sigs.insert(q.clone(), Sig { params }).is_some() {
-                        bail!("述語 {q} の宣言が 2 回あります");
+                        tbail!("predicate {q} is declared twice" / "述語 {q} の宣言が 2 回あります");
                     }
                 }
                 Item::External(e) => {
@@ -399,7 +399,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     let atom = cx.atom(&f.atom)?;
                     for t in &atom.args {
                         if !matches!(t, Term::Const { .. }) {
-                            bail!("fact {} の引数は値だけにしてください", atom_text(&atom));
+                            tbail!("fact {}: arguments must be values" / "fact {} の引数は値だけにしてください", atom_text(&atom));
                         }
                     }
                     let level = match &f.authority {
@@ -416,7 +416,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     check_validity(&r.meta, &format!("rule {}", r.id))?;
                     let id = format!("{}.{}", m.name, r.id);
                     if !rule_ids.insert(id.clone()) {
-                        bail!("ルール ID {id} が重複しています");
+                        tbail!("duplicate rule ID {id}" / "ルール ID {id} が重複しています");
                     }
                     let level = kb.level(&r.authority)?;
                     let rule = Rule {
@@ -435,7 +435,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     check_validity(&c.meta, &format!("constraint {}", c.id))?;
                     let id = format!("{}.{}", m.name, c.id);
                     if !rule_ids.insert(id.clone()) {
-                        bail!("ID {id} が重複しています");
+                        tbail!("duplicate ID {id}" / "ID {id} が重複しています");
                     }
                     let level = match &c.authority {
                         Some(a) => kb.level(a)?,
@@ -455,7 +455,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     let atom = cx.atom(&a.atom)?;
                     for t in &atom.args {
                         if !matches!(t, Term::Const { .. }) {
-                            bail!("assume {} の引数は値だけにしてください", atom_text(&atom));
+                            tbail!("assume {}: arguments must be values" / "assume {} の引数は値だけにしてください", atom_text(&atom));
                         }
                     }
                     let id = match &a.id {
@@ -463,7 +463,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                         None => format!("assume:{}", atom_text(&atom)),
                     };
                     if kb.assumes.iter().any(|x| x.id == id) {
-                        bail!("assume {id} が重複しています");
+                        tbail!("duplicate assume {id}" / "assume {id} が重複しています");
                     }
                     let mut a2 = a.clone();
                     a2.atom = atom;
@@ -476,7 +476,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     let mut d = h.clone();
                     d.ty = tn;
                     if kb.holes.insert(q.clone(), KHole { name: q.clone(), module: m.name.clone(), decl: d, ty }).is_some() {
-                        bail!("hole ?{q} が 2 回宣言されています");
+                        tbail!("hole ?{q} is declared twice" / "hole ?{q} が 2 回宣言されています");
                     }
                 }
                 Item::Bridge(b) => {
@@ -495,7 +495,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                     check_validity(&a.meta, &format!("action {}", a.name))?;
                     let id = format!("{}.{}", m.name, a.name);
                     if !rule_ids.insert(id.clone()) {
-                        bail!("ID {id} が重複しています");
+                        tbail!("duplicate ID {id}" / "ID {id} が重複しています");
                     }
                     let mut q = a.clone();
                     q.pre = cx.lits(&a.pre)?;
@@ -506,10 +506,10 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
                         let mut vs = vec![];
                         x.args.iter().for_each(|t| term_vars(t, &mut vs));
                         if let Some(v) = vs.iter().find(|v| !a.params.contains(v)) {
-                            bail!("action {id}: {} の変数 {v} は引数にありません（add / del の変数は引数だけにしてください）", atom_text(x));
+                            tbail!("action {id}: {}: variable {v} is not a parameter (add / del may only use parameters)" / "action {id}: {} の変数 {v} は引数にありません（add / del の変数は引数だけにしてください）", atom_text(x));
                         }
                         if x.args.iter().any(|t| matches!(t, Term::Hole { .. } | Term::Arith { .. })) {
-                            bail!("action {id}: {} には値か引数だけを書いてください", atom_text(x));
+                            tbail!("action {id}: {} may only contain values or parameters" / "action {id}: {} には値か引数だけを書いてください", atom_text(x));
                         }
                     }
                     kb.level(a.authority.as_deref().unwrap_or("team_rule"))?;
@@ -547,7 +547,7 @@ pub fn resolve(prog: &Program) -> Result<Kb> {
     }
     for h in used {
         if !kb.holes.contains_key(&h) {
-            bail!("?{h} は hole として宣言されていません");
+            tbail!("?{h} is not declared as a hole" / "?{h} は hole として宣言されていません");
         }
     }
     kb.reindex();

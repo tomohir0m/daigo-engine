@@ -1,5 +1,6 @@
 //! `audit`: static and logical checks of the whole knowledge base.
 
+use crate::lang::ls;
 use crate::ir::*;
 use crate::kb::Kb;
 use crate::ops::*;
@@ -44,37 +45,37 @@ fn f(sev: &str, code: &str, msg: String, items: Vec<String>) -> Finding {
 }
 
 fn value_fits(ty: &TypeKind, v: &Value) -> Option<String> {
-    let bad = |what: &str| Some(format!("{} は {what} ではありません", value_text(v)));
+    let bad = |what: &str| Some(l!("{} is not {what}" / "{} は {what} ではありません", value_text(v)));
     match (ty, v) {
         (TypeKind::Bool, Value::Bool(_)) => None,
-        (TypeKind::Bool, _) => bad("真偽値"),
+        (TypeKind::Bool, _) => bad(ls("a boolean", "真偽値")),
         (TypeKind::Date, Value::Date(_)) => None,
-        (TypeKind::Date, _) => bad("日付"),
+        (TypeKind::Date, _) => bad(ls("a date", "日付")),
         (TypeKind::Int { .. } | TypeKind::Money { .. }, Value::Int(_)) => check_value(ty, v).err().map(|e| e.to_string()),
-        (TypeKind::Int { .. } | TypeKind::Money { .. }, _) => bad("整数"),
+        (TypeKind::Int { .. } | TypeKind::Money { .. }, _) => bad(ls("an integer", "整数")),
         (TypeKind::Enum { values }, Value::Str(s)) => {
             if values.contains(s) {
                 None
             } else {
-                Some(format!("\"{s}\" は {} のどれでもありません", values.join(" / ")))
+                Some(l!("\"{s}\" is not one of {}" / "\"{s}\" は {} のどれでもありません", values.join(" / ")))
             }
         }
-        (TypeKind::Enum { .. }, _) => bad("列挙値"),
+        (TypeKind::Enum { .. }, _) => bad(ls("an enum value", "列挙値")),
         (TypeKind::Str | TypeKind::Id, Value::Str(_)) => None,
-        (TypeKind::Str | TypeKind::Id, _) => bad("文字列"),
+        (TypeKind::Str | TypeKind::Id, _) => bad(ls("a string", "文字列")),
     }
 }
 
 fn check_atom_types(kb: &Kb, a: &Atom, what: &str, out: &mut Vec<Finding>) {
     let Some(sig) = kb.sigs.get(&a.pred) else { return };
     if sig.params.len() != a.args.len() {
-        out.push(f("error", "arity", format!("{what}: {} の引数は {} 個のはずです（{} 個）", a.pred, sig.params.len(), a.args.len()), vec![]));
+        out.push(f("error", "arity", l!("{what}: {} takes {} argument(s) ({} given)" / "{what}: {} の引数は {} 個のはずです（{} 個）", a.pred, sig.params.len(), a.args.len()), vec![]));
         return;
     }
     for (t, (pn, tn, ty)) in a.args.iter().zip(&sig.params) {
         if let Term::Const { value } = t {
             if let Some(e) = value_fits(ty, value) {
-                out.push(f("error", "type", format!("{what}: {} の {pn}（{tn}）: {e}", atom_text(a)), vec![]));
+                out.push(f("error", "type", l!("{what}: {} argument {pn} ({tn}): {e}" / "{what}: {} の {pn}（{tn}）: {e}", atom_text(a)), vec![]));
             }
         }
     }
@@ -86,7 +87,7 @@ fn hole_cmp_types(kb: &Kb, l: &Lit, what: &str, out: &mut Vec<Finding>) {
             if let (Term::Hole { name }, Term::Const { value }) = (a, b) {
                 if let Some(h) = kb.holes.get(name) {
                     if let Some(e) = value_fits(&h.ty, value) {
-                        out.push(f("error", "type", format!("{what}: ?{} と比べている値: {e}", name.rsplit('.').next().unwrap()), vec![]));
+                        out.push(f("error", "type", l!("{what}: value compared with ?{}: {e}" / "{what}: ?{} と比べている値: {e}", name.rsplit('.').next().unwrap()), vec![]));
                     }
                 }
             }
@@ -152,7 +153,7 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
         out.push(f(
             "warning",
             "unreachable",
-            format!("{p} は{}事実もルールもないため、これを条件にするルールは発火しません", if declared { "宣言されていますが" } else { "" }),
+            l!("{p} {}has no facts or rules, so rules that use it as a condition never fire" / "{p} は{}事実もルールもないため、これを条件にするルールは発火しません", if declared { ls("is declared but ", "宣言されていますが") } else { "" }),
             rules,
         ));
     }
@@ -170,14 +171,14 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
                         out.push(f(
                             "error",
                             "sealed_override",
-                            format!("{}（{}）が sealed ルール {}（{}）の例外 {} を導こうとしています。実行時はこの導出を数えません", d.id, d.rule.authority, r.id, r.rule.authority, atom.pred),
+                            l!("{0} ({1}) tries to derive {4}, an exception of sealed rule {2} ({3}); this derivation does not count at run time" / "{}（{}）が sealed ルール {}（{}）の例外 {} を導こうとしています。実行時はこの導出を数えません", d.id, d.rule.authority, r.id, r.rule.authority, atom.pred),
                             vec![d.id.clone(), r.id.clone()],
                         ));
                     } else {
                         out.push(f(
                             "info",
                             "lower_authority_exception",
-                            format!("{}（{}）は上位の {}（{}）の例外になっています", d.id, d.rule.authority, r.id, r.rule.authority),
+                            l!("{} ({}) is an exception to the higher-ranked {} ({})" / "{}（{}）は上位の {}（{}）の例外になっています", d.id, d.rule.authority, r.id, r.rule.authority),
                             vec![d.id.clone(), r.id.clone()],
                         ));
                     }
@@ -194,7 +195,7 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
                     out.push(f(
                         "warning",
                         "priority_inversion",
-                        format!("{}（優先度 {}）は {}（優先度 {}）の例外ですが、優先度が原則より低くなっています", d.id, d.rule.priority, r.id, r.rule.priority),
+                        l!("{} (priority {}) is an exception to {} (priority {}) but has a lower priority than the rule it overrides" / "{}（優先度 {}）は {}（優先度 {}）の例外ですが、優先度が原則より低くなっています", d.id, d.rule.priority, r.id, r.rule.priority),
                         vec![d.id.clone(), r.id.clone()],
                     ));
                 }
@@ -206,7 +207,7 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
     for a in &kb.actions {
         for x in a.a.add.iter().chain(&a.a.del) {
             if derived.contains(x.pred.as_str()) {
-                out.push(f("warning", "action_writes_derived", format!("行動 {} がルールで導かれる述語 {} を直接書き換えます（事実として加えた結論はルールの例外では消えません）", a.id, x.pred), vec![a.id.clone()]));
+                out.push(f("warning", "action_writes_derived", l!("action {} writes the derived predicate {} directly (a conclusion added as a fact is not removed by rule exceptions)" / "行動 {} がルールで導かれる述語 {} を直接書き換えます（事実として加えた結論はルールの例外では消えません）", a.id, x.pred), vec![a.id.clone()]));
             }
         }
     }
@@ -224,7 +225,7 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
     }
     for h in kb.holes.keys() {
         if !used.contains(h) {
-            out.push(f("warning", "unused_hole", format!("?{h} はどのルールでも使われていません"), vec![]));
+            out.push(f("warning", "unused_hole", l!("?{h} is not used by any rule" / "?{h} はどのルールでも使われていません"), vec![]));
         }
     }
     // exports
@@ -232,19 +233,19 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
         for e in &m.exports {
             let q = format!("{}.{}", m.name, e);
             if !kb.defined_preds().contains(&q) {
-                out.push(f("warning", "export", format!("{} は {e} を export していますが、定義がありません", m.name), vec![]));
+                out.push(f("warning", "export", l!("{} exports {e}, which is not defined" / "{} は {e} を export していますが、定義がありません", m.name), vec![]));
             }
         }
     }
     // duplicates
     for fa in &kb.facts {
         if fa.id.contains('#') {
-            out.push(f("info", "duplicate_fact", format!("同じ事実が複数あります: {}", fa.id), vec![fa.id.clone()]));
+            out.push(f("info", "duplicate_fact", l!("duplicate fact: {}" / "同じ事実が複数あります: {}", fa.id), vec![fa.id.clone()]));
         }
     }
     for a in &kb.assumes {
         if !a.a.confirmed {
-            out.push(f("info", "unconfirmed", format!("未確認の仮定: {}（by {}{}）", atom_text(&a.a.atom), a.a.by, a.a.reason.as_ref().map(|r| format!("、{r}")).unwrap_or_default()), vec![a.id.clone()]));
+            out.push(f("info", "unconfirmed", l!("unconfirmed assumption: {} (by {}{})" / "未確認の仮定: {}（by {}{}）", atom_text(&a.a.atom), a.a.by, a.a.reason.as_ref().map(|r| l!(", {r}" / "、{r}")).unwrap_or_default()), vec![a.id.clone()]));
         }
     }
     // logic: compile and evaluate everything
@@ -252,10 +253,10 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
         Err(e) => out.push(f("error", "compile", e.to_string(), vec![])),
         Ok(comp) => {
             if !comp.stratified {
-                out.push(f("info", "non_stratified", format!("unless が循環しているので ASP（安定モデル）で解きます: {}", comp.nonstrat.join(" / ")), vec![]));
+                out.push(f("info", "non_stratified", l!("unless forms a cycle, so ASP (stable models) is used: {}" / "unless が循環しているので ASP（安定モデル）で解きます: {}", comp.nonstrat.join(" / ")), vec![]));
             }
             if !comp.excluded_by_time.is_empty() {
-                out.push(f("info", "time", format!("{} の時点で有効期間外の項目が {} 件あります", s.valid_at(), comp.excluded_by_time.len()), comp.excluded_by_time.clone()));
+                out.push(f("info", "time", l!("at {}, items outside their validity period: {}" / "{} の時点で有効期間外の項目が {} 件あります", s.valid_at(), comp.excluded_by_time.len()), comp.excluded_by_time.clone()));
             }
             let holes = comp.hole_values(&s.answers)?;
             match s.eval(&comp, &holes, &HashSet::new()) {
@@ -267,10 +268,10 @@ pub fn audit(s: &Session, prog: &Program) -> Result<AuditOut> {
                         let mut items = BTreeSet::new();
                         v.proof.items(&mut items);
                         let (sev, code, msg) = match (v.hard, v.truth.as_str()) {
-                            (true, "true") => ("error", "contradiction", format!("絶対制約 {} に違反しています: {}", v.constraint, v.instance)),
-                            (true, _) => ("warning", "possible_contradiction", format!("回答しだいで絶対制約 {} に違反します: {}", v.constraint, v.instance)),
-                            (false, "true") => ("info", "soft_violation", format!("優先制約 {}（重み {}）を満たしていません: {}", v.constraint, v.weight, v.instance)),
-                            _ => ("info", "possible_soft_violation", format!("回答しだいで優先制約 {} を満たしません: {}", v.constraint, v.instance)),
+                            (true, "true") => ("error", "contradiction", l!("hard constraint {} is violated: {}" / "絶対制約 {} に違反しています: {}", v.constraint, v.instance)),
+                            (true, _) => ("warning", "possible_contradiction", l!("hard constraint {} may be violated, depending on answers: {}" / "回答しだいで絶対制約 {} に違反します: {}", v.constraint, v.instance)),
+                            (false, "true") => ("info", "soft_violation", l!("soft constraint {} (weight {}) is not satisfied: {}" / "優先制約 {}（重み {}）を満たしていません: {}", v.constraint, v.weight, v.instance)),
+                            _ => ("info", "possible_soft_violation", l!("soft constraint {} may be unsatisfied, depending on answers: {}" / "回答しだいで優先制約 {} を満たしません: {}", v.constraint, v.instance)),
                         };
                         out.push(f(sev, code, msg, items.into_iter().collect()));
                     }

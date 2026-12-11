@@ -3,7 +3,7 @@
     "failed_at": 1,
     "op": "verify_plan",
     "partial": false,
-    "reason": "手順 1 の ops.runbook.grant_role(\"bob\", \"admin\") で絶対制約に違反します",
+    "reason": "step 1: ops.runbook.grant_role(\"bob\", \"admin\") violates a hard constraint",
     "requires_confirmation": false,
     "unanswered_holes": [],
     "verdict": "deny",

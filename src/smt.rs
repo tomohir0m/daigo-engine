@@ -41,7 +41,7 @@ impl Z3 {
     pub fn start(deadline: Option<Instant>) -> Result<Z3> {
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
         if left == Some(0) {
-            bail_code!(Code::SolverError, "時間の上限に達しました");
+            bail_code!(Code::SolverError, "time limit reached" / "時間の上限に達しました");
         }
         // a pooled process has no overall limit (-T), so only queries without a deadline reuse one
         if deadline.is_none() {
@@ -63,7 +63,7 @@ impl Z3 {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| err_code!(Code::SolverError, "z3 を起動できません（{}）: {e}", z3_bin()))?;
+            .map_err(|e| err_code!(Code::SolverError, "cannot start z3 ({}): {e}" / "z3 を起動できません（{}）: {e}", z3_bin()))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut z = Z3 { p: Some(Proc { child, stdin, stdout }), checks: 0, deadline };
@@ -72,7 +72,7 @@ impl Z3 {
     }
 
     fn proc(&mut self) -> Result<&mut Proc> {
-        self.p.as_mut().ok_or_else(|| err_code!(Code::SolverError, "z3 は終了しています"))
+        self.p.as_mut().ok_or_else(|| err_code!(Code::SolverError, "z3 has exited" / "z3 は終了しています"))
     }
 
     pub fn send(&mut self, s: &str) -> Result<()> {
@@ -89,7 +89,7 @@ impl Z3 {
         loop {
             let mut line = String::new();
             if self.proc()?.stdout.read_line(&mut line)? == 0 {
-                bail_code!(Code::SolverError, "z3 が途中で終了しました");
+                bail_code!(Code::SolverError, "z3 exited unexpectedly" / "z3 が途中で終了しました");
             }
             for ch in line.chars() {
                 match ch {
@@ -116,7 +116,7 @@ impl Z3 {
 
     pub fn check(&mut self) -> Result<bool> {
         if self.expired() {
-            bail_code!(Code::SolverError, "時間の上限に達しました");
+            bail_code!(Code::SolverError, "time limit reached" / "時間の上限に達しました");
         }
         self.checks += 1;
         self.send("(check-sat)")?;
@@ -124,8 +124,8 @@ impl Z3 {
         match r.as_str() {
             "sat" => Ok(true),
             "unsat" => Ok(false),
-            "unknown" | "timeout" => bail_code!(Code::SolverError, "z3 が制限時間内に判定できませんでした"),
-            other => bail_code!(Code::SolverError, "z3 が判定できませんでした: {other}"),
+            "unknown" | "timeout" => bail_code!(Code::SolverError, "z3 could not decide within the time limit" / "z3 が制限時間内に判定できませんでした"),
+            other => bail_code!(Code::SolverError, "z3 could not decide: {other}" / "z3 が判定できませんでした: {other}"),
         }
     }
 
@@ -145,7 +145,7 @@ impl Z3 {
         self.send(&format!("(get-value ({}))", names.join(" ")))?;
         let r = self.read_sexp()?;
         // ((h0 5) (h1 (- 3)) (h2 true))
-        let inner = r.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')).ok_or_else(|| err_code!(Code::SolverError, "z3 の値が読めません: {r}"))?;
+        let inner = r.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')).ok_or_else(|| err_code!(Code::SolverError, "cannot read a z3 value: {r}" / "z3 の値が読めません: {r}"))?;
         let mut out = vec![];
         let chars: Vec<char> = inner.chars().collect();
         let mut i = 0;
@@ -174,7 +174,7 @@ impl Z3 {
             i += 1;
         }
         if out.len() != names.len() {
-            bail_code!(Code::SolverError, "z3 の値の数が合いません: {r}");
+            bail_code!(Code::SolverError, "unexpected number of z3 values: {r}" / "z3 の値の数が合いません: {r}");
         }
         Ok(out)
     }

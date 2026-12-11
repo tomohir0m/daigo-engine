@@ -48,7 +48,7 @@ pub struct InputAtom {
 }
 
 pub fn parse(text: &str) -> Result<Input> {
-    serde_json::from_str(text).map_err(|e| err_code!(Code::InvalidInput, "入力の JSON が読めません: {e}"))
+    serde_json::from_str(text).map_err(|e| err_code!(Code::InvalidInput, "cannot read the input JSON: {e}" / "入力の JSON が読めません: {e}"))
 }
 
 /// Answers as `name=value` pairs, the form the command line takes.
@@ -78,15 +78,15 @@ pub fn module(kb: &Kb, input: &Input) -> Result<Module> {
             .map_err(|e| err_code!(Code::InvalidInput, "{at}: {e}"))?;
         let pred = q.pred;
         if derived.contains(pred.as_str()) {
-            bail_code!(Code::InvalidInput, "{at}: {pred} はルールで導かれる述語なので、入力には書けません");
+            bail_code!(Code::InvalidInput, "{at}: {pred} is derived by rules and cannot be given as input" / "{at}: {pred} はルールで導かれる述語なので、入力には書けません");
         }
         if kb.externals.contains_key(&pred) {
-            bail_code!(Code::InvalidInput, "{at}: {pred} は外部データの述語なので、入力には書けません");
+            bail_code!(Code::InvalidInput, "{at}: {pred} is an external data predicate and cannot be given as input" / "{at}: {pred} は外部データの述語なので、入力には書けません");
         }
         let types: Option<Vec<&TypeKind>> = kb.sigs.get(&pred).map(|s| s.params.iter().map(|p| &p.2).collect());
         if let Some(t) = &types {
             if t.len() != f.args.len() {
-                bail_code!(Code::InvalidInput, "{at}: {pred} の引数は {} 個です（{} 個あります）", t.len(), f.args.len());
+                bail_code!(Code::InvalidInput, "{at}: {pred} takes {} argument(s) ({} given)" / "{at}: {pred} の引数は {} 個です（{} 個あります）", t.len(), f.args.len());
             }
         }
         let mut args = vec![];
@@ -104,7 +104,7 @@ pub fn module(kb: &Kb, input: &Input) -> Result<Module> {
             m.items.push(Item::Assume(Assume { id: Some(format!("in{}", k + 1)), atom, confirmed: false, by: source.clone(), reason: f.reason.clone(), meta }));
         } else {
             if f.reason.is_some() {
-                bail_code!(Code::InvalidInput, "{at}: reason は assumptions にだけ書けます");
+                bail_code!(Code::InvalidInput, "{at}: reason is only allowed in assumptions" / "{at}: reason は assumptions にだけ書けます");
             }
             m.items.push(Item::Fact(Fact { atom, authority: None, meta }));
         }
@@ -116,7 +116,7 @@ pub fn module(kb: &Kb, input: &Input) -> Result<Module> {
 /// The program with the input module added (replacing an earlier one).
 pub fn apply(prog: &Program, kb: &Kb, input: &Input) -> Result<Program> {
     if prog.modules.iter().any(|m| m.name == INPUT_MODULE) {
-        bail_code!(Code::InvalidInput, "知識ベースにすでに {INPUT_MODULE} モジュールがあります");
+        bail_code!(Code::InvalidInput, "the knowledge base already has a module {INPUT_MODULE}" / "知識ベースにすでに {INPUT_MODULE} モジュールがあります");
     }
     let mut p = prog.clone();
     p.modules.push(module(kb, input)?);
@@ -127,13 +127,13 @@ pub fn apply(prog: &Program, kb: &Kb, input: &Input) -> Result<Program> {
 fn value(j: &J, ty: Option<&TypeKind>) -> Result<Value> {
     let v = match (j, ty) {
         (J::Bool(b), _) => Value::Bool(*b),
-        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| anyhow::anyhow!("{n} は整数ではありません"))?),
+        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| tanyhow!("{n} is not an integer" / "{n} は整数ではありません"))?),
         (J::String(s), Some(TypeKind::Date)) => {
             crate::util::parse_date(s)?;
             Value::Date(s.clone())
         }
         (J::String(s), _) => Value::Str(s.clone()),
-        (other, _) => anyhow::bail!("{other} は値として使えません（文字列、整数、真偽値）"),
+        (other, _) => tbail!("{other} cannot be used as a value (use a string, integer or boolean)" / "{other} は値として使えません（文字列、整数、真偽値）"),
     };
     if let Some(t) = ty {
         check_value(t, &v)?;

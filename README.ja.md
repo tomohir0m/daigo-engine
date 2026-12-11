@@ -38,14 +38,15 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 | L1 IR | `src/ir.rs`（JSON）、`src/syntax.rs`（テキスト構文）、`src/kb.rs`（モジュール解決） |
 | L2 カーネル | `src/engine.rs`（Datalog）、`src/asp.rs`（clingo）、`src/smt.rs`（z3）、`src/abduce.rs`、`src/diagnose.rs`、`src/audit.rs`、`src/diff.rs`、`src/plan.rs` |
 | 証跡 | `src/receipt.rs`（Receipt、ed25519 署名、再生） |
-| CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
+| CLI | `src/main.rs`、`src/report.rs`（人向けの表示。英語か日本語） |
+| 言語 | `src/lang.rs`（人向けの文言の `--lang` / `DAIGO_LANG`） |
 | MCP | `src/mcp.rs`（JSON-RPC 2.0、標準入出力） |
 | L3 | `src/gateway.rs`（翻訳、グラウンディング、CEGIS、要約の照合）。cargo feature `l3` |
 | 契約 | `src/contract.rs`（JSON の版、エラーコード、終了コード、JSON Schema）、`schemas/` |
 
 カーネル（L0〜L2）は LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
 
-クレート `daigo-engine` は、ライブラリ（`src/lib.rs`、`daigo_engine`）とコマンド `daigo`（`src/main.rs`）からなります。CLI、MCP サーバー、日本語の表示はコマンドの側にあり、そのほかはライブラリにあります。
+クレート `daigo-engine` は、ライブラリ（`src/lib.rs`、`daigo_engine`）とコマンド `daigo`（`src/main.rs`）からなります。CLI、MCP サーバー、人向けの表示はコマンドの側にあり、そのほかはライブラリにあります。
 
 - `cargo install --git https://github.com/tomohir0m/daigo-engine` で `daigo` コマンドが入ります。
 - ライブラリの API は、当面 0.x の不安定な扱いです。ほかのリポジトリからは、CLI の `--json`、MCP、IR、Receipt を使ってください（「互換性の方針」を参照）。
@@ -100,6 +101,7 @@ daigo run $K packs/iam_guard/queries.daigo        # ファイルの中の query 
 - `--json` を付けると、機械向けの JSON を出します（形式は「互換性の方針」を参照）。
 - `--receipt` を付けると、Receipt を発行します（`--sign 鍵` で署名つき）。
 - ゴールの述語名は、一意ならモジュール名を省略できます。
+- 人向けの文言（表示、標準エラーのエラー、`--help`、MCP の `content` / `description` / `instructions`、JSON の中の `message` / `reason`）は、既定で英語です。日本語にするには `--lang ja` を付けるか、環境変数 `DAIGO_LANG=ja` を設定します。両方あれば `--lang` が優先です。JSON の形、フィールド名、スキーマの版、エラーコード、終了コードは言語によって変わりません。知識ベースに書かれた文言（`@ask` の質問、仮定の理由）は書かれたまま出します。
 
 ### Impact Diff
 
@@ -178,7 +180,7 @@ daigo serve --mcp packs/iam_guard/kb [--db store.db] [--receipt --sign key]
 | `verify_plan` | 行動列の事前検証（`steps`、`goal`） |
 | `plan` | 最小コストの行動列（`goal`、`max_steps`） |
 
-各ツールは `answers`（hole への回答）、`valid_at`、`input`（`--input-json` と同じ形の事実・仮定・回答。その呼び出しだけに効く）を受け取ります。`infer` と `verify_plan` は `verdict: true` で判定だけを返します（`structuredContent` は `daigo.verdict/1`）。結果は、日本語の説明（`content`）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
+各ツールは `answers`（hole への回答）、`valid_at`、`input`（`--input-json` と同じ形の事実・仮定・回答。その呼び出しだけに効く）を受け取ります。`infer` と `verify_plan` は `verdict: true` で判定だけを返します（`structuredContent` は `daigo.verdict/1`）。結果は、人向けの説明（`content`、`--lang` の言語）と JSON（`structuredContent`）の両方で返します。誤った入力は `isError: true` で返します。
 
 MCP クライアントの設定例（`mcpServers` の形式で設定するクライアントの場合）:
 
@@ -304,6 +306,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
   - 問い合わせ、hole への回答、resolver で取った値
   - 外部取得の記録
   - 結果のハッシュと証明木のハッシュ
+- 結果には人向けの文言が含まれるため、再生は今の言語で計算し、合わなければもう一方の言語でも確かめます。`--lang ja` で発行した Receipt は `en` でも再生でき、その逆もできます。
 - 署名は ed25519 です。Receipt を書き換えると、署名が無効になります。
 - Receipt に書かれた公開鍵は、それだけでは何も証明しません（改ざんした人が自分の鍵で署名し直せます）。信頼する鍵を `--pubkey`（16 進かファイル、くり返し可）で渡してください。
   - `valid`: 信頼済みの鍵の署名です。
@@ -327,7 +330,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 
 契約に含まないもの:
 
-- 人向けの日本語の表示。JSON の中の `message` や `reason` などの文言も含みます。
+- 人向けの表示（英語・日本語とも）。JSON の中の `message` や `reason` などの文言も含みます。
 - Rust のライブラリ API。当面は 0.x の不安定な扱いです。
 
 ### JSON の形
@@ -358,7 +361,7 @@ daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 
 ### エラー
 
-エラーのときは、標準エラーに日本語のメッセージを出します。`--json` を付けたときは、標準出力にも次の JSON を出します。
+エラーのときは、標準エラーに人向けのメッセージ（`--lang` の言語）を出します。`--json` を付けたときは、標準出力にも次の JSON を出します。
 
 ```json
 { "schema": "daigo.error/1", "error": { "code": "invalid_goal", "message": "…", "exit_code": 2 } }
@@ -486,21 +489,22 @@ query plan(executed("req4")) @budget(max_steps: 3)
 
 ## テスト
 
-- 単体テスト: `cargo test`、13 件（`l3` なしでは 12 件）。
+- 単体テスト: `cargo test`、14 件（`l3` なしでは 13 件）。
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- エンドツーエンド: `tests/run_tests.py`、158 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 137 件です（`DAIGO=パス python3 tests/run_tests.py`）。
+- エンドツーエンド: `tests/run_tests.py`、193 件。Python の `jsonschema` を使います。`l3` なしでビルドした `daigo` では、L3 の検査を飛ばして 172 件です（`DAIGO=パス python3 tests/run_tests.py`）。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
   - MCP（initialize、通知、tools/list、tools/call、エラー、input、verdict）
   - 構造化された入力と判定（標準入力・ファイル、拒否する述語、型の検査、回答、仮定、Receipt の再生）
-  - 契約（スキーマの一致、全 `--json` 出力のスキーマ検査、スナップショット、エラーコード、入力の誤りが内部エラーにならないこと、終了コード、版の検査）
+  - 契約（スキーマの一致、全 `--json` 出力のスキーマ検査、スナップショット（英語）、エラーコード、入力の誤りが内部エラーにならないこと、終了コード、版の検査）
   - L3（台本どおりに答える偽の LLM `tests/fixtures/llm/fake_llm.py` で、差し戻し、打ち切り、範囲外、降格、回答の扱い、循環の検出、要約の照合、翻訳例の検査、Receipt の再生）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole
   - Receipt の再生、改ざん・別の鍵での再署名・署名なしの検出、二軸時間ストア、決定性、IR の往復、整形の冪等性
+  - 言語（`--lang` と `DAIGO_LANG` の優先順位、`en` / `ja` で JSON の形と終了コードが同じこと、`--help`、MCP、言語をまたいだ Receipt の再生）
   - 1000 段の推移閉包（50 万件、約 0.5 秒）、予算の打ち切り
 
 ## 未実装のもの

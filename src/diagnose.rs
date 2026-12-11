@@ -1,6 +1,7 @@
 //! `diagnose`: minimal conflict sets (MUS, deletion filter on the native kernel),
 //! minimal corrections (MCS, clingo optimisation) and why-not explanations.
 
+use crate::lang::ls;
 use crate::asp::{self, Relax};
 use crate::engine::*;
 use crate::ir::*;
@@ -88,7 +89,7 @@ fn item_ref(kb: &Kb, id: &str) -> ItemRef {
             ItemRef {
             id: id.into(),
             kind: "rule".into(),
-            text: format!("{}{}（{}）", if r.rule.sealed { "sealed " } else { "" }, r.id, atom_text(&r.rule.head)),
+            text: l!("{}{} ({})" / "{}{}（{}）", if r.rule.sealed { "sealed " } else { "" }, r.id, atom_text(&r.rule.head)),
             authority: Some(r.rule.authority.clone()),
                 relaxable: !r.rule.sealed && !r.bridge,
                 src: r.rule.meta.src.clone(),
@@ -140,7 +141,7 @@ pub fn diagnose(s: &Session, target: Option<&Atom>) -> Result<DiagnoseOut> {
     let mut partial = model.partial.clone();
     let timed_out = |p: &mut Option<String>| -> bool {
         if deadline.map_or(false, |d| Instant::now() > d) {
-            *p = Some("時間の上限に達したため、途中までの結果です".into());
+            *p = Some(ls("time limit reached; the result is partial", "時間の上限に達したため、途中までの結果です").into());
             true
         } else {
             false
@@ -207,7 +208,7 @@ pub fn diagnose(s: &Session, target: Option<&Atom>) -> Result<DiagnoseOut> {
         let lim = s.limits();
         let r = asp::mcs(&comp, &EvalCfg { holes: &holes, disabled: &none, ext: &s.ext, limits: &lim }, &relax, &hard, &soft, 5, remaining)?;
         if r.partial {
-            partial.get_or_insert_with(|| "最小の修正案かどうかを確かめきれませんでした".into());
+            partial.get_or_insert_with(|| ls("could not confirm that the repairs are minimal", "最小の修正案かどうかを確かめきれませんでした").into());
         }
         out.corrections = corrections(s.kb, r.sets);
     }
@@ -374,13 +375,13 @@ pub fn why_not(s: &Session, comp: &Compiled, model: &Model, g: &Goal, holes: &[O
                             })
                             .map(|f| {
                                 let v = f.fact.meta.valid.clone().unwrap_or_default();
-                                format!("{}（有効 {}〜{}）", atom_text(&f.fact.atom), v.from.unwrap_or_default(), v.to.unwrap_or_default())
+                                l!("{} (valid {}..{})" / "{}（有効 {}〜{}）", atom_text(&f.fact.atom), v.from.unwrap_or_default(), v.to.unwrap_or_default())
                             })
                             .collect();
-                        let reason = if expired.is_empty() { "当てはまる事実・結論がありません".to_string() } else { format!("当てはまる事実は有効期間外です: {}", expired.join("、")) };
+                        let reason = if expired.is_empty() { ls("no matching fact or conclusion", "当てはまる事実・結論がありません").to_string() } else { l!("matching facts are outside their validity period: {}" / "当てはまる事実は有効期間外です: {}", expired.join(ls(", ", "、"))) };
                         (at, reason)
                     }
-                    CLit::Neg(a) => (format!("unless {}", pattern_text(comp, a, &b, &r.var_names)), "例外（unless）が成り立っています".to_string()),
+                    CLit::Neg(a) => (format!("unless {}", pattern_text(comp, a, &b, &r.var_names)), ls("an exception (unless) holds", "例外（unless）が成り立っています").to_string()),
                     CLit::Cmp(op, x, y) => {
                         let tt = |t: &CTerm| match t {
                             CTerm::Hole(h) => comp.hole_short(*h),
@@ -388,12 +389,12 @@ pub fn why_not(s: &Session, comp: &Compiled, model: &Model, g: &Goal, holes: &[O
                         };
                         let txt = format!("{} {} {}", tt(x), op.symbol(), tt(y));
                         if unknown.is_empty() {
-                            (txt, "条件が成り立ちません".into())
+                            (txt, ls("the condition does not hold", "条件が成り立ちません").into())
                         } else {
-                            (txt, format!("{} が未回答です", unknown.iter().map(|h| comp.hole_short(*h)).collect::<Vec<_>>().join(", ")))
+                            (txt, l!("{} is unanswered" / "{} が未回答です", unknown.iter().map(|h| comp.hole_short(*h)).collect::<Vec<_>>().join(", ")))
                         }
                     }
-                    CLit::Bind(..) => ("計算".into(), "値を計算できません".into()),
+                    CLit::Bind(..) => (ls("computation", "計算").into(), ls("the value cannot be computed", "値を計算できません").into()),
                 };
                 stop = Some(Attempt { rule: r.id.clone(), stopped_at: at, reason, blockers });
                 break;

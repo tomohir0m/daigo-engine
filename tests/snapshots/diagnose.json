@@ -25,11 +25,11 @@
               "location": "L8",
               "source_id": "iam_policy.md"
             },
-            "text": "sec.core.r_admin（sec.core.admin(U)）"
+            "text": "sec.core.r_admin (sec.core.admin(U))"
           }
         ],
         "proof": {
-          "atom": "違反 sec.core.c_admin_mfa(\"erin\")",
+          "atom": "violation sec.core.c_admin_mfa(\"erin\")",
           "by": "constraint",
           "children": [
             {
@@ -86,11 +86,11 @@
               "location": "L8",
               "source_id": "iam_policy.md"
             },
-            "text": "sec.core.r_admin（sec.core.admin(U)）"
+            "text": "sec.core.r_admin (sec.core.admin(U))"
           }
         ],
         "proof": {
-          "atom": "違反 sec.core.c_admin_mfa(\"frank\")",
+          "atom": "violation sec.core.c_admin_mfa(\"frank\")",
           "by": "constraint",
           "children": [
             {

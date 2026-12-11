@@ -162,10 +162,10 @@ fn run(prog: &str, args: &[&str], timeout_ms: Option<u64>) -> Result<Option<serd
         }
     }
     let hard = timeout_ms.map(|t| std::time::Duration::from_millis(t + if t >= 1000 { 500 } else { 0 }));
-    let Some(out) = run_limited(cmd, prog.as_bytes(), hard, 256 << 20).map_err(|e| err_code!(Code::SolverError, "clingo を実行できません（{}）: {e}", clingo_bin()))? else {
+    let Some(out) = run_limited(cmd, prog.as_bytes(), hard, 256 << 20).map_err(|e| err_code!(Code::SolverError, "cannot run clingo ({}): {e}" / "clingo を実行できません（{}）: {e}", clingo_bin()))? else {
         return Ok(None);
     };
-    let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| err_code!(Code::SolverError, "clingo の出力を読めません: {}", String::from_utf8_lossy(&out.stderr)))?;
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| err_code!(Code::SolverError, "cannot read clingo output: {}" / "clingo の出力を読めません: {}", String::from_utf8_lossy(&out.stderr)))?;
     Ok(Some(j))
 }
 
@@ -196,7 +196,7 @@ fn parse_atom(c: &Compiled, s: &str, date_cols: &HashMap<PredId, Vec<bool>>) -> 
         Some(i) => (&s[..i], &s[i + 1..s.len() - 1]),
         None => (s, ""),
     };
-    let pid: PredId = name.strip_prefix('p').and_then(|x| x.parse().ok()).ok_or_else(|| err_code!(Code::SolverError, "clingo の出力が読めません: {s}"))?;
+    let pid: PredId = name.strip_prefix('p').and_then(|x| x.parse().ok()).ok_or_else(|| err_code!(Code::SolverError, "cannot read clingo output: {s}" / "clingo の出力が読めません: {s}"))?;
     let mut vals = vec![];
     let chars: Vec<char> = rest.chars().collect();
     let mut i = 0;
@@ -231,7 +231,7 @@ fn parse_atom(c: &Compiled, s: &str, date_cols: &HashMap<PredId, Vec<bool>>) -> 
                 "true" => V::Bool(true),
                 "false" => V::Bool(false),
                 n => {
-                    let x: i64 = n.parse().map_err(|_| err_code!(Code::SolverError, "clingo の出力の値が読めません: {n}"))?;
+                    let x: i64 = n.parse().map_err(|_| err_code!(Code::SolverError, "cannot read a value in clingo output: {n}" / "clingo の出力の値が読めません: {n}"))?;
                     if is_date {
                         V::Date(x as i32)
                     } else {
@@ -269,12 +269,12 @@ pub fn stable_into(c: &Compiled, cfg: &EvalCfg, model: &mut Model) -> Result<()>
     let timeout = || cfg.limits.deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
     let mut sets = vec![];
     for mode in ["cautious", "brave"] {
-        let j = run(&prog, &["--enum-mode", mode, "0"], timeout())?.ok_or_else(|| err_code!(Code::SolverError, "時間の上限に達したため、安定モデルを求められませんでした"))?;
+        let j = run(&prog, &["--enum-mode", mode, "0"], timeout())?.ok_or_else(|| err_code!(Code::SolverError, "time limit reached before a stable model was found" / "時間の上限に達したため、安定モデルを求められませんでした"))?;
         if interrupted(&j) {
-            bail_code!(Code::SolverError, "時間の上限に達したため、安定モデルを最後まで調べられませんでした");
+            bail_code!(Code::SolverError, "time limit reached before all stable models were examined" / "時間の上限に達したため、安定モデルを最後まで調べられませんでした");
         }
         if j.get("Result").and_then(|r| r.as_str()) == Some("UNSATISFIABLE") {
-            bail_code!(Code::InvalidKb, "unless の循環のため、矛盾のない結論の組（安定モデル）がありません");
+            bail_code!(Code::InvalidKb, "the unless cycle leaves no consistent set of conclusions (no stable model)" / "unless の循環のため、矛盾のない結論の組（安定モデル）がありません");
         }
         let w = witnesses(&j);
         let last = w.last().map(|x| x.0.clone()).unwrap_or_default();

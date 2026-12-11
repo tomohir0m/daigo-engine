@@ -1,8 +1,9 @@
 //! Text syntax (`.daigo`) <-> IR. A statement starts at column 1; indented lines continue it.
 
+use crate::lang::ls;
 use crate::ir::*;
 use crate::util::{parse_date, quote};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -76,7 +77,7 @@ fn lex(src: &str) -> Result<Vec<Token>> {
             col += 1;
             loop {
                 if i >= chars.len() || chars[i] == '\n' {
-                    bail!("{tl}行目: 文字列が閉じていません");
+                    tbail!("line {tl}: unterminated string" / "{tl}行目: 文字列が閉じていません");
                 }
                 let ch = chars[i];
                 if ch == '"' {
@@ -108,7 +109,7 @@ fn lex(src: &str) -> Result<Vec<Token>> {
                 j += 1;
             }
             if j == i + 1 {
-                bail!("{tl}行目: ? のあとに名前がありません");
+                tbail!("line {tl}: expected a name after ?" / "{tl}行目: ? のあとに名前がありません");
             }
             push(&mut out, Tok::Hole(chars[i + 1..j].iter().collect()));
             col += j - i;
@@ -121,7 +122,7 @@ fn lex(src: &str) -> Result<Vec<Token>> {
                 j += 1;
             }
             let s: String = chars[i..j].iter().filter(|c| **c != '_').collect();
-            let v: i64 = s.parse().map_err(|_| anyhow!("{tl}行目: 数が大きすぎます"))?;
+            let v: i64 = s.parse().map_err(|_| tanyhow!("line {tl}: number too large" / "{tl}行目: 数が大きすぎます"))?;
             push(&mut out, Tok::Int(v));
             col += j - i;
             i = j;
@@ -169,7 +170,7 @@ fn lex(src: &str) -> Result<Vec<Token>> {
                 '+' => (Tok::Plus, 1),
                 '-' => (Tok::Minus, 1),
                 '*' => (Tok::Star, 1),
-                _ => bail!("{tl}行目{tc}列: 使えない文字 '{c}'"),
+                _ => tbail!("line {tl}, column {tc}: unexpected character '{c}'" / "{tl}行目{tc}列: 使えない文字 '{c}'"),
             },
         };
         push(&mut out, tok);
@@ -202,7 +203,7 @@ impl P {
         self.toks.get(self.pos + 1).map(|t| &t.tok)
     }
     fn next(&mut self) -> Result<Tok> {
-        let t = self.toks.get(self.pos).map(|t| t.tok.clone()).ok_or_else(|| anyhow!("{}行目: 文が途中で終わっています", self.line()))?;
+        let t = self.toks.get(self.pos).map(|t| t.tok.clone()).ok_or_else(|| tanyhow!("line {}: unexpected end of statement" / "{}行目: 文が途中で終わっています", self.line()))?;
         self.pos += 1;
         Ok(t)
     }
@@ -218,7 +219,7 @@ impl P {
         if self.eat(&t) {
             Ok(())
         } else {
-            bail!("{}行目: {what} が必要です（{:?} がありました）", self.line(), self.peek())
+            tbail!("line {}: expected {what} (found {:?})" / "{}行目: {what} が必要です（{:?} がありました）", self.line(), self.peek())
         }
     }
     fn is_kw(&self, kw: &str) -> bool {
@@ -235,19 +236,19 @@ impl P {
     fn ident(&mut self, what: &str) -> Result<String> {
         match self.next()? {
             Tok::Ident(s) => Ok(s),
-            t => bail!("{}行目: {what} が必要です（{t:?} がありました）", self.line()),
+            t => tbail!("line {}: expected {what} (found {t:?})" / "{}行目: {what} が必要です（{t:?} がありました）", self.line()),
         }
     }
     fn name(&mut self, what: &str) -> Result<String> {
         match self.next()? {
             Tok::Ident(s) | Tok::Var(s) => Ok(s),
-            t => bail!("{}行目: {what} が必要です（{t:?} がありました）", self.line()),
+            t => tbail!("line {}: expected {what} (found {t:?})" / "{}行目: {what} が必要です（{t:?} がありました）", self.line()),
         }
     }
     fn string(&mut self, what: &str) -> Result<String> {
         match self.next()? {
             Tok::Str(s) => Ok(s),
-            t => bail!("{}行目: {what}（文字列）が必要です（{t:?} がありました）", self.line()),
+            t => tbail!("line {}: expected {what} as a string (found {t:?})" / "{}行目: {what}（文字列）が必要です（{t:?} がありました）", self.line()),
         }
     }
     fn at_end(&self) -> bool {
@@ -256,7 +257,7 @@ impl P {
     fn finish(&mut self) -> Result<()> {
         self.eat(&Tok::Dot);
         if self.pos < self.toks.len() {
-            bail!("{}行目: 文の終わりに余分なもの {:?}", self.line(), self.peek());
+            tbail!("line {}: unexpected {:?} at the end of the statement" / "{}行目: 文の終わりに余分なもの {:?}", self.line(), self.peek());
         }
         Ok(())
     }
@@ -276,7 +277,7 @@ impl P {
             Tok::Int(i) => Ok(Term::Const { value: Value::Int(i) }),
             Tok::Minus => match self.next()? {
                 Tok::Int(i) => Ok(Term::Const { value: Value::Int(-i) }),
-                t => bail!("{}行目: - のあとに数が必要です（{t:?}）", self.line()),
+                t => tbail!("line {}: expected a number after - ({t:?})" / "{}行目: - のあとに数が必要です（{t:?}）", self.line()),
             },
             Tok::LParen => {
                 let t = self.term()?;
@@ -288,14 +289,14 @@ impl P {
                 "false" => Ok(Term::Const { value: Value::Bool(false) }),
                 "date" if self.peek() == Some(&Tok::LParen) => {
                     self.expect(Tok::LParen, "(")?;
-                    let d = self.string("日付")?;
-                    parse_date(&d).map_err(|e| anyhow!("{}行目: {e}", self.line()))?;
+                    let d = self.string(ls("a date", "日付"))?;
+                    parse_date(&d).map_err(|e| tanyhow!("line {}: {e}" / "{}行目: {e}", self.line()))?;
                     self.expect(Tok::RParen, ")")?;
                     Ok(Term::Const { value: Value::Date(d) })
                 }
                 _ => Ok(Term::Const { value: Value::Str(s) }),
             },
-            t => bail!("{}行目: 値が必要です（{t:?} がありました）", self.line()),
+            t => tbail!("line {}: expected a value (found {t:?})" / "{}行目: 値が必要です（{t:?} がありました）", self.line()),
         }
     }
 
@@ -324,7 +325,7 @@ impl P {
     }
 
     fn atom(&mut self) -> Result<Atom> {
-        let pred = self.ident("述語名")?;
+        let pred = self.ident(ls("a predicate name", "述語名"))?;
         let mut args = vec![];
         if self.eat(&Tok::LParen) {
             if !self.eat(&Tok::RParen) {
@@ -366,7 +367,7 @@ impl P {
             }
         }
         let l = self.term()?;
-        let op = self.cmp_op().ok_or_else(|| anyhow!("{}行目: 比較演算子が必要です", self.line()))?;
+        let op = self.cmp_op().ok_or_else(|| tanyhow!("line {}: expected a comparison operator" / "{}行目: 比較演算子が必要です", self.line()))?;
         self.pos += 1;
         let r = self.term()?;
         Ok(Lit::Cmp { op, l, r })
@@ -376,7 +377,7 @@ impl P {
         let mut v = vec![self.atom()?];
         while self.eat(&Tok::Comma) {
             if stops.iter().any(|k| self.is_kw(k)) {
-                bail!("{}行目: , のあとに述語がありません", self.line());
+                tbail!("line {}: expected a predicate after ," / "{}行目: , のあとに述語がありません", self.line());
             }
             v.push(self.atom()?);
         }
@@ -389,7 +390,7 @@ impl P {
             v.push(self.lit()?);
             if self.eat(&Tok::Comma) {
                 if stops.iter().any(|k| self.is_kw(k)) {
-                    bail!("{}行目: , のあとに条件がありません", self.line());
+                    tbail!("line {}: expected a condition after ," / "{}行目: , のあとに条件がありません", self.line());
                 }
                 continue;
             }
@@ -434,7 +435,7 @@ impl P {
         let mut v = vec![];
         while self.eat(&Tok::At) {
             let line = self.line();
-            let name = self.ident("注釈名")?;
+            let name = self.ident(ls("an annotation name", "注釈名"))?;
             let args = self.ann_args()?;
             v.push((name, args, line));
         }
@@ -447,7 +448,7 @@ impl P {
             return Ok(v);
         }
         loop {
-            let k = self.ident("属性名")?;
+            let k = self.ident(ls("an attribute name", "属性名"))?;
             if self.eat(&Tok::Colon) {
                 v.push((k, Some(self.term()?)));
             } else {
@@ -469,9 +470,9 @@ impl P {
             return Ok(v);
         }
         loop {
-            let name = self.name("引数名")?;
+            let name = self.name(ls("a parameter name", "引数名"))?;
             self.expect(Tok::Colon, ":")?;
-            let ty = self.ident("型名")?;
+            let ty = self.ident(ls("a type name", "型名"))?;
             v.push(Param { name, ty });
             if self.eat(&Tok::Comma) {
                 continue;
@@ -514,9 +515,9 @@ fn opt_date(t: &Term, line: usize) -> Result<Option<String>> {
     }
     let s = match t {
         Term::Const { value: Value::Str(s) } | Term::Const { value: Value::Date(s) } => s.clone(),
-        _ => bail!("{line}行目: 日付が必要です"),
+        _ => tbail!("line {line}: expected a date" / "{line}行目: 日付が必要です"),
     };
-    parse_date(&s).map_err(|e| anyhow!("{line}行目: {e}"))?;
+    parse_date(&s).map_err(|e| tanyhow!("line {line}: {e}" / "{line}行目: {e}"))?;
     Ok(Some(s))
 }
 
@@ -537,7 +538,7 @@ fn kw_arg<'a>(args: &'a [AnnArg], k: &str) -> Option<&'a Term> {
 }
 
 fn one_str(args: &[AnnArg], name: &str, line: usize) -> Result<String> {
-    pos_args(args).first().and_then(|t| term_str(t)).ok_or_else(|| anyhow!("{line}行目: @{name} には文字列を 1 つ書いてください"))
+    pos_args(args).first().and_then(|t| term_str(t)).ok_or_else(|| tanyhow!("line {line}: @{name} takes one string" / "{line}行目: @{name} には文字列を 1 つ書いてください"))
 }
 
 /// Applies common annotations to Meta; returns the ones it did not consume.
@@ -547,7 +548,7 @@ fn apply_meta(anns: Vec<(String, Vec<AnnArg>, usize)>, meta: &mut Meta) -> Resul
         match name.as_str() {
             "src" => {
                 let p = pos_args(&args);
-                let source_id = p.first().and_then(|t| term_str(t)).ok_or_else(|| anyhow!("{line}行目: @src には出典を書いてください"))?;
+                let source_id = p.first().and_then(|t| term_str(t)).ok_or_else(|| tanyhow!("line {line}: @src needs a source" / "{line}行目: @src には出典を書いてください"))?;
                 let location = p.get(1).and_then(|t| term_str(t)).or_else(|| kw_arg(&args, "location").and_then(term_str));
                 let license = kw_arg(&args, "license").and_then(term_str);
                 meta.src = Some(Source { source_id, location, license });
@@ -572,13 +573,13 @@ fn apply_meta(anns: Vec<(String, Vec<AnnArg>, usize)>, meta: &mut Meta) -> Resul
 
 fn no_more(anns: &[(String, Vec<AnnArg>, usize)], what: &str) -> Result<()> {
     if let Some((n, _, line)) = anns.first() {
-        bail!("{line}行目: {what} に @{n} は書けません");
+        tbail!("line {line}: @{n} is not allowed on {what}" / "{line}行目: {what} に @{n} は書けません");
     }
     Ok(())
 }
 
 fn type_kind(p: &mut P) -> Result<TypeKind> {
-    let k = p.ident("型の種類")?;
+    let k = p.ident(ls("a type kind", "型の種類"))?;
     let bounds = |p: &mut P| -> Result<(Option<i64>, Option<i64>)> {
         if !p.eat(&Tok::LParen) {
             return Ok((None, None));
@@ -606,7 +607,7 @@ fn type_kind(p: &mut P) -> Result<TypeKind> {
             p.expect(Tok::LParen, "(")?;
             let mut values = vec![];
             loop {
-                values.push(p.string("列挙値")?);
+                values.push(p.string(ls("an enum value", "列挙値"))?);
                 if p.eat(&Tok::Comma) {
                     continue;
                 }
@@ -615,7 +616,7 @@ fn type_kind(p: &mut P) -> Result<TypeKind> {
             }
             TypeKind::Enum { values }
         }
-        other => bail!("{}行目: 知らない型の種類 {other}", p.line()),
+        other => tbail!("line {}: unknown type kind {other}" / "{}行目: 知らない型の種類 {other}", p.line()),
     })
 }
 
@@ -629,73 +630,73 @@ enum Stmt {
 
 fn statement(p: &mut P) -> Result<Stmt> {
     let line = p.line();
-    let kw = p.ident("文の種類")?;
+    let kw = p.ident(ls("a statement keyword", "文の種類"))?;
     let st = match kw.as_str() {
         "module" => {
-            let name = p.ident("モジュール名")?;
+            let name = p.ident(ls("a module name", "モジュール名"))?;
             let anns = p.anns()?;
             let mut version = None;
             for (n, a, l) in anns {
                 if n == "version" {
                     version = Some(one_str(&a, "version", l)?);
                 } else {
-                    bail!("{l}行目: module に @{n} は書けません");
+                    tbail!("line {l}: @{n} is not allowed on module" / "{l}行目: module に @{n} は書けません");
                 }
             }
             Stmt::Module(name, version)
         }
         "import" => {
-            let module = p.ident("モジュール名")?;
-            let alias = if p.eat_kw("as") { p.ident("別名")? } else { module.rsplit('.').next().unwrap().to_string() };
+            let module = p.ident(ls("a module name", "モジュール名"))?;
+            let alias = if p.eat_kw("as") { p.ident(ls("an alias", "別名"))? } else { module.rsplit('.').next().unwrap().to_string() };
             let mut version = None;
             for (n, a, l) in p.anns()? {
                 if n == "version" {
                     version = Some(one_str(&a, "version", l)?);
                 } else {
-                    bail!("{l}行目: import に @{n} は書けません");
+                    tbail!("line {l}: @{n} is not allowed on import" / "{l}行目: import に @{n} は書けません");
                 }
             }
             Stmt::Import(Import { module, alias, version })
         }
         "export" => {
-            let mut v = vec![p.ident("述語名")?];
+            let mut v = vec![p.ident(ls("a predicate name", "述語名"))?];
             while p.eat(&Tok::Comma) {
-                v.push(p.ident("述語名")?);
+                v.push(p.ident(ls("a predicate name", "述語名"))?);
             }
             Stmt::Export(v)
         }
         "authority" => {
             // written highest first: a > b > c ; stored lowest first
-            let mut v = vec![p.ident("権限名")?];
+            let mut v = vec![p.ident(ls("an authority name", "権限名"))?];
             while p.eat(&Tok::Gt) {
-                v.push(p.ident("権限名")?);
+                v.push(p.ident(ls("an authority name", "権限名"))?);
             }
             v.reverse();
             Stmt::Authority(v)
         }
         "type" => {
-            let name = p.ident("型名")?;
+            let name = p.ident(ls("a type name", "型名"))?;
             p.expect(Tok::Assign, "=")?;
             let def = type_kind(p)?;
             Stmt::Item(Item::Type(TypeDecl { name, def }))
         }
         "pred" => {
-            let name = p.ident("述語名")?;
+            let name = p.ident(ls("a predicate name", "述語名"))?;
             let params = p.params()?;
             Stmt::Item(Item::Pred(PredDecl { name, params }))
         }
         "external" => {
-            let name = p.ident("述語名")?;
+            let name = p.ident(ls("a predicate name", "述語名"))?;
             let params = p.params()?;
             let (mut via, mut ttl) = (None, None);
             for (n, a, l) in p.anns()? {
                 match n.as_str() {
                     "via" => via = Some(one_str(&a, "via", l)?),
                     "ttl" => ttl = Some(one_str(&a, "ttl", l)?),
-                    _ => bail!("{l}行目: external に @{n} は書けません"),
+                    _ => tbail!("line {l}: @{n} is not allowed on external" / "{l}行目: external に @{n} は書けません"),
                 }
             }
-            let via = via.ok_or_else(|| anyhow!("{line}行目: external には @via(\"...\") が必要です"))?;
+            let via = via.ok_or_else(|| tanyhow!("line {line}: external needs @via(\"...\")" / "{line}行目: external には @via(\"...\") が必要です"))?;
             Stmt::Item(Item::External(ExternalDecl { name, params, via, ttl }))
         }
         "fact" => {
@@ -708,7 +709,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 if n == "authority" {
                     authority = pos_args(&a).first().and_then(|t| term_str(t));
                     if authority.is_none() {
-                        bail!("{l}行目: @authority には権限名を書いてください");
+                        tbail!("line {l}: @authority needs an authority name" / "{l}行目: @authority には権限名を書いてください");
                     }
                 } else {
                     left.push((n, a, l));
@@ -720,17 +721,17 @@ fn statement(p: &mut P) -> Result<Stmt> {
         "hole" => {
             let name = match p.next()? {
                 Tok::Hole(h) => h,
-                t => bail!("{line}行目: hole の名前は ?name で書いてください（{t:?}）"),
+                t => tbail!("line {line}: write a hole name as ?name ({t:?})" / "{line}行目: hole の名前は ?name で書いてください（{t:?}）"),
             };
             p.expect(Tok::Colon, ":")?;
-            let ty = p.ident("型名")?;
+            let ty = p.ident(ls("a type name", "型名"))?;
             let mut h = HoleDecl { name, ty, ask: None, cost: 1, resolver: None };
             for (n, a, l) in p.anns()? {
                 match n.as_str() {
                     "ask" => h.ask = Some(one_str(&a, "ask", l)?),
                     "resolver" => h.resolver = Some(one_str(&a, "resolver", l)?),
-                    "cost" => h.cost = pos_args(&a).first().and_then(|t| term_int(t)).ok_or_else(|| anyhow!("{l}行目: @cost には数を書いてください"))?,
-                    _ => bail!("{l}行目: hole に @{n} は書けません"),
+                    "cost" => h.cost = pos_args(&a).first().and_then(|t| term_int(t)).ok_or_else(|| tanyhow!("line {l}: @cost needs a number" / "{l}行目: @cost には数を書いてください"))?,
+                    _ => tbail!("line {l}: @{n} is not allowed on hole" / "{l}行目: hole に @{n} は書けません"),
                 }
             }
             Stmt::Item(Item::Hole(h))
@@ -752,8 +753,8 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 match n.as_str() {
                     "by" => a.by = one_str(&args, "by", l)?,
                     "reason" => a.reason = Some(one_str(&args, "reason", l)?),
-                    "confirmed" => a.confirmed = pos_args(&args).first().and_then(|t| term_bool(t)).ok_or_else(|| anyhow!("{l}行目: @confirmed には true / false を書いてください"))?,
-                    _ => bail!("{l}行目: assume に @{n} は書けません"),
+                    "confirmed" => a.confirmed = pos_args(&args).first().and_then(|t| term_bool(t)).ok_or_else(|| tanyhow!("line {l}: @confirmed needs true or false" / "{l}行目: @confirmed には true / false を書いてください"))?,
+                    _ => tbail!("line {l}: @{n} is not allowed on assume" / "{l}行目: assume に @{n} は書けません"),
                 }
             }
             Stmt::Item(Item::Assume(a))
@@ -761,16 +762,16 @@ fn statement(p: &mut P) -> Result<Stmt> {
         "sealed" | "rule" => {
             let sealed = kw == "sealed";
             if sealed && !p.eat_kw("rule") {
-                bail!("{line}行目: sealed のあとには rule が必要です");
+                tbail!("line {line}: expected rule after sealed" / "{line}行目: sealed のあとには rule が必要です");
             }
-            let id = p.name("ルール ID")?;
+            let id = p.name(ls("a rule ID", "ルール ID"))?;
             let mut authority = "team_rule".to_string();
             let mut priority = 0;
             for (k, v) in p.attrs()? {
                 match (k.as_str(), v) {
-                    ("authority", Some(t)) => authority = term_str(&t).ok_or_else(|| anyhow!("{line}行目: authority には権限名を書いてください"))?,
-                    ("priority", Some(t)) => priority = term_int(&t).ok_or_else(|| anyhow!("{line}行目: priority には数を書いてください"))?,
-                    (k, _) => bail!("{line}行目: rule の属性 {k} は使えません"),
+                    ("authority", Some(t)) => authority = term_str(&t).ok_or_else(|| tanyhow!("line {line}: authority needs an authority name" / "{line}行目: authority には権限名を書いてください"))?,
+                    ("priority", Some(t)) => priority = term_int(&t).ok_or_else(|| tanyhow!("line {line}: priority needs a number" / "{line}行目: priority には数を書いてください"))?,
+                    (k, _) => tbail!("line {line}: unknown rule attribute {k}" / "{line}行目: rule の属性 {k} は使えません"),
                 }
             }
             let mut meta = Meta::default();
@@ -786,16 +787,16 @@ fn statement(p: &mut P) -> Result<Stmt> {
             Stmt::Item(Item::Rule(Rule { id, sealed, authority, priority, head, when, unless, meta }))
         }
         "constraint" => {
-            let id = p.name("制約 ID")?;
+            let id = p.name(ls("a constraint ID", "制約 ID"))?;
             let mut c = Constraint { id, hard: true, weight: 0, authority: None, priority: 0, check: Check::Forbid { body: vec![] }, meta: Meta::default() };
             for (k, v) in p.attrs()? {
                 match (k.as_str(), v) {
                     ("hard", None) => c.hard = true,
                     ("soft", None) => c.hard = false,
-                    ("weight", Some(t)) => c.weight = term_int(&t).ok_or_else(|| anyhow!("{line}行目: weight には数を書いてください"))?,
-                    ("priority", Some(t)) => c.priority = term_int(&t).ok_or_else(|| anyhow!("{line}行目: priority には数を書いてください"))?,
-                    ("authority", Some(t)) => c.authority = Some(term_str(&t).ok_or_else(|| anyhow!("{line}行目: authority には権限名を書いてください"))?),
-                    (k, _) => bail!("{line}行目: constraint の属性 {k} は使えません"),
+                    ("weight", Some(t)) => c.weight = term_int(&t).ok_or_else(|| tanyhow!("line {line}: weight needs a number" / "{line}行目: weight には数を書いてください"))?,
+                    ("priority", Some(t)) => c.priority = term_int(&t).ok_or_else(|| tanyhow!("line {line}: priority needs a number" / "{line}行目: priority には数を書いてください"))?,
+                    ("authority", Some(t)) => c.authority = Some(term_str(&t).ok_or_else(|| tanyhow!("line {line}: authority needs an authority name" / "{line}行目: authority には権限名を書いてください"))?),
+                    (k, _) => tbail!("line {line}: unknown constraint attribute {k}" / "{line}行目: constraint の属性 {k} は使えません"),
                 }
             }
             let rest = apply_meta(p.anns()?, &mut c.meta)?;
@@ -808,7 +809,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 let for_each = if p.eat_kw("for") { p.lits(&[])? } else { vec![] };
                 c.check = Check::Require { atom, for_each };
             } else {
-                bail!("{line}行目: constraint の本体は forbid か require で始めてください");
+                tbail!("line {line}: a constraint body must start with forbid or require" / "{line}行目: constraint の本体は forbid か require で始めてください");
             }
             if !c.hard && c.weight == 0 {
                 c.weight = 1;
@@ -822,14 +823,14 @@ fn statement(p: &mut P) -> Result<Stmt> {
             Stmt::Item(Item::Bridge(Bridge { left, right }))
         }
         "action" => {
-            let name = p.name("行動名")?;
+            let name = p.name(ls("an action name", "行動名"))?;
             let mut params = vec![];
             p.expect(Tok::LParen, "(")?;
             if !p.eat(&Tok::RParen) {
                 loop {
                     match p.next()? {
                         Tok::Var(v) => params.push(v),
-                        t => bail!("{line}行目: action の引数は大文字で始まる変数にしてください（{t:?}）"),
+                        t => tbail!("line {line}: action parameters must be variables starting with an uppercase letter ({t:?})" / "{line}行目: action の引数は大文字で始まる変数にしてください（{t:?}）"),
                     }
                     if p.eat(&Tok::Comma) {
                         continue;
@@ -841,9 +842,9 @@ fn statement(p: &mut P) -> Result<Stmt> {
             let mut a = Action { name, params, cost: 1, authority: None, pre: vec![], unless: vec![], add: vec![], del: vec![], meta: Meta::default() };
             for (k, v) in p.attrs()? {
                 match (k.as_str(), v) {
-                    ("cost", Some(t)) => a.cost = term_int(&t).ok_or_else(|| anyhow!("{line}行目: cost には数を書いてください"))?,
-                    ("authority", Some(t)) => a.authority = Some(term_str(&t).ok_or_else(|| anyhow!("{line}行目: authority には権限名を書いてください"))?),
-                    (k, _) => bail!("{line}行目: action の属性 {k} は使えません"),
+                    ("cost", Some(t)) => a.cost = term_int(&t).ok_or_else(|| tanyhow!("line {line}: cost needs a number" / "{line}行目: cost には数を書いてください"))?,
+                    ("authority", Some(t)) => a.authority = Some(term_str(&t).ok_or_else(|| tanyhow!("line {line}: authority needs an authority name" / "{line}行目: authority には権限名を書いてください"))?),
+                    (k, _) => tbail!("line {line}: unknown action attribute {k}" / "{line}行目: action の属性 {k} は使えません"),
                 }
             }
             let rest = apply_meta(p.anns()?, &mut a.meta)?;
@@ -866,12 +867,12 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 }
             }
             if a.add.is_empty() && a.del.is_empty() {
-                bail!("{line}行目: action には add か del が必要です");
+                tbail!("line {line}: action needs add or del" / "{line}行目: action には add か del が必要です");
             }
             Stmt::Item(Item::Action(a))
         }
         "query" => {
-            let opn = p.ident("操作名")?;
+            let opn = p.ident(ls("an operation name", "操作名"))?;
             let op = match opn.as_str() {
                 "audit" => QueryOp::Audit,
                 "infer" => QueryOp::Infer,
@@ -879,7 +880,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                 "diagnose" => QueryOp::Diagnose,
                 "plan" => QueryOp::Plan,
                 "verify_plan" => QueryOp::VerifyPlan,
-                o => bail!("{line}行目: 知らない操作 {o}（audit / infer / abduce / diagnose / plan / verify_plan）"),
+                o => tbail!("line {line}: unknown operation {o} (audit / infer / abduce / diagnose / plan / verify_plan)" / "{line}行目: 知らない操作 {o}（audit / infer / abduce / diagnose / plan / verify_plan）"),
             };
             let mut target = None;
             if p.eat(&Tok::LParen) {
@@ -896,7 +897,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                             q.as_of.valid = opt_date(t, l)?;
                         }
                         if let Some(t) = kw_arg(&a, "known") {
-                            q.as_of.known = Some(term_str(t).ok_or_else(|| anyhow!("{l}行目: known には時刻を書いてください"))?);
+                            q.as_of.known = Some(term_str(t).ok_or_else(|| tanyhow!("line {l}: known needs a time" / "{l}行目: known には時刻を書いてください"))?);
                         }
                     }
                     "steps" => {
@@ -904,7 +905,7 @@ fn statement(p: &mut P) -> Result<Stmt> {
                             .iter()
                             .map(|x| match x {
                                 AnnArg::Pos(Term::Const { value: Value::Str(s) }) => parse_atom_text(s),
-                                _ => bail!("{l}行目: @steps には行動を文字列で書いてください（例 @steps(\"deploy(\\\"svc1\\\")\")）"),
+                                _ => tbail!("line {l}: @steps takes actions as strings (e.g. @steps(\"deploy(\\\"svc1\\\")\"))" / "{l}行目: @steps には行動を文字列で書いてください（例 @steps(\"deploy(\\\"svc1\\\")\")）"),
                             })
                             .collect::<Result<_>>()?;
                     }
@@ -913,12 +914,12 @@ fn statement(p: &mut P) -> Result<Stmt> {
                         q.budget.max_nodes = kw_arg(&a, "max_nodes").and_then(term_int).map(|v| v as u64);
                         q.budget.max_steps = kw_arg(&a, "max_steps").and_then(term_int).map(|v| v as u64);
                     }
-                    _ => bail!("{l}行目: query に @{n} は書けません"),
+                    _ => tbail!("line {l}: @{n} is not allowed on query" / "{l}行目: query に @{n} は書けません"),
                 }
             }
             Stmt::Item(Item::Query(q))
         }
-        other => bail!("{line}行目: 知らない文 {other}"),
+        other => tbail!("line {line}: unknown statement {other}" / "{line}行目: 知らない文 {other}"),
     };
     p.finish()?;
     Ok(st)
@@ -931,7 +932,7 @@ pub fn parse_module(src: &str) -> Result<Module> {
     for t in toks {
         if t.col == 1 || groups.is_empty() {
             if t.col != 1 {
-                bail!("{}行目: 文は行の先頭から書いてください", t.line);
+                tbail!("line {}: statements must start at the beginning of a line" / "{}行目: 文は行の先頭から書いてください", t.line);
             }
             groups.push(vec![]);
         }
@@ -944,7 +945,7 @@ pub fn parse_module(src: &str) -> Result<Module> {
         match statement(&mut p)? {
             Stmt::Module(name, version) => {
                 if i != 0 || seen_module {
-                    bail!("module はファイルの最初に 1 回だけ書いてください");
+                    tbail!("module must appear once, at the top of the file" / "module はファイルの最初に 1 回だけ書いてください");
                 }
                 seen_module = true;
                 m.name = name;
@@ -963,7 +964,7 @@ pub fn parse_module(src: &str) -> Result<Module> {
 pub fn parse_item(src: &str) -> Result<Item> {
     let m = parse_module(src)?;
     if m.items.len() != 1 {
-        bail!("文を 1 つだけ書いてください");
+        tbail!("write exactly one statement" / "文を 1 つだけ書いてください");
     }
     Ok(m.items.into_iter().next().unwrap())
 }
@@ -973,7 +974,7 @@ pub fn parse_atom_text(src: &str) -> Result<Atom> {
     let mut p = P { toks, pos: 0, anon: 0 };
     let a = p.atom()?;
     if !p.at_end() {
-        bail!("ゴールの後ろに余分なものがあります");
+        tbail!("unexpected text after the goal" / "ゴールの後ろに余分なものがあります");
     }
     Ok(a)
 }

@@ -9,7 +9,7 @@
           "ops.prod_guard.r_emergency",
           "ops.prod_guard.r_prod_deny"
         ],
-        "message": "ops.prod_guard.r_emergency（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+        "message": "ops.prod_guard.r_emergency (team_rule) is an exception to the higher-ranked ops.prod_guard.r_prod_deny (corporate_policy)",
         "severity": "info"
       },
       {
@@ -18,7 +18,7 @@
           "ops.prod_guard.r_small_change",
           "ops.prod_guard.r_prod_deny"
         ],
-        "message": "ops.prod_guard.r_small_change（team_rule）は上位の ops.prod_guard.r_prod_deny（corporate_policy）の例外になっています",
+        "message": "ops.prod_guard.r_small_change (team_rule) is an exception to the higher-ranked ops.prod_guard.r_prod_deny (corporate_policy)",
         "severity": "info"
       },
       {
@@ -29,7 +29,7 @@
           "fact:sec.core.role(\"bob\", \"operator\")",
           "ops.prod_guard.r_allow"
         ],
-        "message": "回答しだいで優先制約 ops.prod_guard.c_few_prod_writes を満たしません: ops.prod_guard.c_few_prod_writes(R=\"req4\")",
+        "message": "soft constraint ops.prod_guard.c_few_prod_writes may be unsatisfied, depending on answers: ops.prod_guard.c_few_prod_writes(R=\"req4\")",
         "severity": "info"
       },
       {
@@ -37,7 +37,7 @@
         "items": [
           "fact:sec.core.role(\"carol\", \"operator\")"
         ],
-        "message": "2026-05-01 の時点で有効期間外の項目が 1 件あります",
+        "message": "at 2026-05-01, items outside their validity period: 1",
         "severity": "info"
       },
       {
@@ -45,7 +45,7 @@
         "items": [
           "assume:ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")"
         ],
-        "message": "未確認の仮定: ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\")（by llm、依頼文の「注文テーブル」から推定）",
+        "message": "unconfirmed assumption: ops.prod_guard.request(\"req4\", \"bob\", \"write\", \"prod\", \"orders\") (by llm, 依頼文の「注文テーブル」から推定)",
         "severity": "info"
       }
     ],

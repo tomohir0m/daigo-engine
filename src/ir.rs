@@ -431,7 +431,7 @@ impl Program {
     pub fn check_version(&self) -> anyhow::Result<()> {
         for m in &self.modules {
             if m.ir_version > IR_VERSION {
-                return Err(crate::contract::coded(crate::contract::Code::UnsupportedVersion, format!("モジュール {} の IR は版 {} です（このエンジンは {} まで）", m.name, m.ir_version, IR_VERSION)));
+                return Err(crate::contract::coded(crate::contract::Code::UnsupportedVersion, l!("module {} uses IR version {} (this engine supports up to {})" / "モジュール {} の IR は版 {} です（このエンジンは {} まで）", m.name, m.ir_version, IR_VERSION)));
             }
         }
         Ok(())

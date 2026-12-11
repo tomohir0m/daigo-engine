@@ -2,7 +2,7 @@
   "error": {
     "code": "invalid_goal",
     "exit_code": 2,
-    "message": "述語 nope はどのモジュールにもありません"
+    "message": "predicate nope is not in any module"
   },
   "schema": "daigo.error/1"
 }

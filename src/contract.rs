@@ -80,6 +80,9 @@ impl std::error::Error for Coded {}
 /// `return Err(...)` with a code.
 #[macro_export]
 macro_rules! bail_code {
+    ($c:expr, $en:literal / $ja:literal $(, $a:expr)* $(,)?) => {
+        return Err($crate::contract::coded($c, $crate::l!($en / $ja $(, $a)*)))
+    };
     ($c:expr, $($t:tt)*) => {
         return Err($crate::contract::coded($c, format!($($t)*)))
     };
@@ -88,6 +91,9 @@ macro_rules! bail_code {
 /// An error with a code.
 #[macro_export]
 macro_rules! err_code {
+    ($c:expr, $en:literal / $ja:literal $(, $a:expr)* $(,)?) => {
+        $crate::contract::coded($c, $crate::l!($en / $ja $(, $a)*))
+    };
     ($c:expr, $($t:tt)*) => {
         $crate::contract::coded($c, format!($($t)*))
     };

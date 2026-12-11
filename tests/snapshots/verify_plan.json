@@ -3,7 +3,7 @@
   "result": {
     "failed_at": 1,
     "initial_violations": [],
-    "reason": "手順 1 の ops.runbook.grant_role(\"bob\", \"admin\") で絶対制約に違反します",
+    "reason": "step 1: ops.runbook.grant_role(\"bob\", \"admin\") violates a hard constraint",
     "requires_confirmation": false,
     "status": "ok",
     "steps": [
@@ -19,7 +19,7 @@
             "constraint": "sec.core.c_admin_mfa",
             "instance": "sec.core.c_admin_mfa(U=\"bob\")",
             "proof": {
-              "atom": "違反 sec.core.c_admin_mfa(\"bob\")",
+              "atom": "violation sec.core.c_admin_mfa(\"bob\")",
               "by": "constraint",
               "children": [
                 {

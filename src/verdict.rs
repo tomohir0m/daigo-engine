@@ -1,5 +1,6 @@
 //! Verdicts for guards: allow, deny or needs_confirmation from an infer or verify_plan result.
 
+use crate::lang::ls;
 use crate::contract::{EXIT_NG, EXIT_OK, EXIT_UNDECIDED};
 use crate::ir::QueryOp;
 use schemars::JsonSchema;
@@ -63,10 +64,10 @@ pub fn verdict(op: QueryOp, r: &J) -> Option<VerdictOut> {
             let firm = rows.iter().any(|x| x["truth"] == "true" && x["requires_confirmation"] != J::Bool(true));
             let rc = rows.iter().any(|x| x["requires_confirmation"] == J::Bool(true));
             let (d, why) = match r.get("holds").and_then(|h| h.as_str()) {
-                Some("true") if firm => (Decision::Allow, format!("{goal} が成り立ちます")),
-                Some("true") => (Decision::NeedsConfirmation, format!("{goal} は未確認の仮定に依存して成り立ちます")),
-                Some("false") => (Decision::Deny, format!("{goal} は成り立ちません")),
-                _ => (Decision::NeedsConfirmation, format!("{goal} は未回答の hole しだいです")),
+                Some("true") if firm => (Decision::Allow, l!("{goal} holds" / "{goal} が成り立ちます")),
+                Some("true") => (Decision::NeedsConfirmation, l!("{goal} holds only by unconfirmed assumptions" / "{goal} は未確認の仮定に依存して成り立ちます")),
+                Some("false") => (Decision::Deny, l!("{goal} does not hold" / "{goal} は成り立ちません")),
+                _ => (Decision::NeedsConfirmation, l!("{goal} depends on unanswered holes" / "{goal} は未回答の hole しだいです")),
             };
             (d, why, Some(goal), None, vec![], rc)
         }
@@ -85,10 +86,10 @@ pub fn verdict(op: QueryOp, r: &J) -> Option<VerdictOut> {
             let failed = r.get("failed_at").and_then(|x| x.as_u64()).map(|x| x as usize);
             let why = r.get("reason").and_then(|x| x.as_str()).map(String::from);
             let (d, why) = match r.get("verdict").and_then(|v| v.as_str()) {
-                Some("ng") => (Decision::Deny, why.unwrap_or_else(|| "手順が通りません".into())),
-                Some("ok") if rc => (Decision::NeedsConfirmation, "手順は通りますが、未確認の仮定に依存します".into()),
-                Some("ok") => (Decision::Allow, "すべての手順が通ります".into()),
-                _ => (Decision::NeedsConfirmation, why.unwrap_or_else(|| "未回答の hole しだいです".into())),
+                Some("ng") => (Decision::Deny, why.unwrap_or_else(|| ls("a step fails", "手順が通りません").into())),
+                Some("ok") if rc => (Decision::NeedsConfirmation, ls("all steps pass, but they depend on unconfirmed assumptions", "手順は通りますが、未確認の仮定に依存します").into()),
+                Some("ok") => (Decision::Allow, ls("all steps pass", "すべての手順が通ります").into()),
+                _ => (Decision::NeedsConfirmation, why.unwrap_or_else(|| ls("depends on unanswered holes", "未回答の hole しだいです").into())),
             };
             (d, why, None, failed, viol, rc)
         }
@@ -96,7 +97,7 @@ pub fn verdict(op: QueryOp, r: &J) -> Option<VerdictOut> {
     };
     if partial && d != Decision::NeedsConfirmation {
         d = Decision::NeedsConfirmation;
-        reason = format!("予算の上限で探索を打ち切ったため確定できません（{reason}）");
+        reason = l!("undecided: the search stopped at the budget limit ({reason})" / "予算の上限で探索を打ち切ったため確定できません（{reason}）");
     }
     let unanswered_holes = if d == Decision::NeedsConfirmation { holes } else { vec![] };
     Some(VerdictOut { verdict: d, op: op.name().to_string(), reason, goal, failed_at, violations, unanswered_holes, requires_confirmation: rc, partial })

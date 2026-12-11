@@ -40,7 +40,8 @@ For straightforward binary allow/deny authorization, mature engines like OPA or 
 | L1 IR | `src/ir.rs`, `src/syntax.rs`, `src/kb.rs` (module & version resolution) |
 | L2 kernel | `src/engine.rs` (Datalog), `src/asp.rs` (clingo), `src/smt.rs` (z3), `src/abduce.rs`, `src/diagnose.rs`, `src/audit.rs`, `src/diff.rs`, `src/plan.rs` |
 | Receipts | `src/receipt.rs` (snapshots, ed25519 signing, offline replay) |
-| CLI | `src/main.rs`, `src/report.rs` (human-readable text output, currently Japanese) |
+| CLI | `src/main.rs`, `src/report.rs` (human-readable text output, English or Japanese) |
+| Language | `src/lang.rs` (`--lang` / `DAIGO_LANG` for human-facing text) |
 | MCP | `src/mcp.rs` (JSON-RPC 2.0 over stdio) |
 | L3 gateway | `src/gateway.rs` (schema translation, grounding, CEGIS; `l3` feature) |
 | Contract | `src/contract.rs` (versioned JSON, error/exit codes, JSON Schema), `schemas/` |
@@ -105,6 +106,7 @@ daigo run $K packs/iam_guard/queries.daigo
 - Pass `--json` for machine-readable output (versioned schemas in `schemas/`).
 - Pass `--receipt` (optionally `--sign key.hex`) to emit a Decision Receipt.
 - Module prefixes on goal predicates can be omitted when unambiguous.
+- Human-facing text (reports, stderr errors, `--help`, MCP `content` / `description` / `instructions`, and the free-text `message` / `reason` in JSON) is English by default. Pass `--lang ja` or set `DAIGO_LANG=ja` for Japanese; `--lang` wins over `DAIGO_LANG`. The JSON structure, field names, schema versions, error codes, and exit codes do not depend on the language. Text from the knowledge base (`@ask` prompts, assumption reasons) is shown as written.
 
 ### Impact diff
 
@@ -259,7 +261,7 @@ daigo abduce 'allow("req4")' $K --valid-at 2026-05-01 --sign key.hex
 daigo replay .daigo/receipts/rcpt_....json --pubkey key.hex.pub
 ```
 
-Receipts record the snapshot hash (stored under `.daigo/snapshots/`), query, hole answers, resolver values, frozen external fetches, result hash, and proof-tree hash, signed with ed25519. Replay makes zero external calls and verifies both hashes.
+Receipts record the snapshot hash (stored under `.daigo/snapshots/`), query, hole answers, resolver values, frozen external fetches, result hash, and proof-tree hash, signed with ed25519. Replay makes zero external calls and verifies both hashes. Results carry human-facing text, so replay recomputes in the current language and, on a mismatch, in the other one: a receipt issued under `--lang ja` verifies under `en` and vice versa.
 
 An embedded public key alone proves nothing (an attacker can re-sign with their own key). Pass trusted keys via `--pubkey` (hex or path, repeatable):
 
@@ -284,7 +286,7 @@ The following interfaces are versioned and tested as public contracts. Breaking 
 
 Not part of the contract:
 
-- Human-readable CLI text and free-text `message` / `reason` strings in JSON.
+- Human-readable CLI text and free-text `message` / `reason` strings in JSON, in either language.
 - The Rust library API while `0.x`.
 
 Run `daigo schema` to list schemas or `daigo schema --out schemas` to regenerate them. Newer `ir_version` or `receipt_version` files fail with `unsupported_version`.
@@ -380,8 +382,8 @@ Four modules (`sec.core`, `ops.prod_guard`, `data.ctx`, `ops.runbook`) plus two 
 
 ## Tests
 
-- Unit tests (`cargo test`): 13 tests (12 without `l3`).
-- End-to-end tests (`tests/run_tests.py`): 159 tests (138 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (126 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/`, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
+- Unit tests (`cargo test`): 14 tests (13 without `l3`).
+- End-to-end tests (`tests/run_tests.py`): 193 tests (172 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (167 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/` (English), checks that `--lang en` and `--lang ja` give the same JSON shape and exit codes, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
 
 ## Not yet implemented
 

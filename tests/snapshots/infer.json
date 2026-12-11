@@ -52,7 +52,7 @@
         "hard": false,
         "instance": "ops.prod_guard.c_few_prod_writes(R=\"req4\")",
         "proof": {
-          "atom": "違反 ops.prod_guard.c_few_prod_writes(\"req4\")",
+          "atom": "violation ops.prod_guard.c_few_prod_writes(\"req4\")",
           "by": "constraint",
           "children": [
             {

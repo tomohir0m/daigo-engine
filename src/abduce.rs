@@ -6,6 +6,7 @@
 //! 3. Each pattern is evaluated concretely (in parallel); its outcome is two-valued.
 //! 4. A decision tree over holes minimises the worst-case question cost.
 
+use crate::lang::ls;
 use crate::contract::Code;
 use crate::engine::*;
 use crate::ext::resolve_hole;
@@ -109,7 +110,7 @@ fn g_smt(comp: &Compiled, g: &GTerm) -> Result<(String, Sort, bool)> {
             let (a, sa, _) = g_smt(comp, l)?;
             let (b, sb, _) = g_smt(comp, r)?;
             if sa != Sort::Int || sb != Sort::Int {
-                bail_code!(Code::InvalidKb, "真偽値の hole は計算に使えません");
+                bail_code!(Code::InvalidKb, "a boolean hole cannot be used in arithmetic" / "真偽値の hole は計算に使えません");
             }
             (format!("({} {a} {b})", op.symbol()), Sort::Int, false)
         }
@@ -123,7 +124,7 @@ fn cmp_smt(comp: &Compiled, c: &GCmp) -> Result<String> {
         return Ok(if c.op == CmpOp::Ne { "true".into() } else { "false".into() });
     }
     if (strl || strr) && !matches!(c.op, CmpOp::Eq | CmpOp::Ne) {
-        bail_code!(Code::InvalidKb, "文字列の大小比較に hole は使えません: {}", comp.gcmp_text(c));
+        bail_code!(Code::InvalidKb, "a hole cannot be used in a string ordering comparison: {}" / "文字列の大小比較に hole は使えません: {}", comp.gcmp_text(c));
     }
     if sl == Sort::Bool && !matches!(c.op, CmpOp::Eq | CmpOp::Ne) {
         return Ok("false".into());
@@ -472,7 +473,7 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
     let expired = z3.expired();
     drop(z3);
     if truncated {
-        partial = Some(if expired { "時間の上限に達したため、分岐を途中までしか調べていません".to_string() } else { format!("分岐が多すぎるため {max_leaves} 通りで打ち切りました") });
+        partial = Some(if expired { ls("time limit reached; only part of the branches were explored", "時間の上限に達したため、分岐を途中までしか調べていません").to_string() } else { l!("too many branches; stopped at {max_leaves}" / "分岐が多すぎるため {max_leaves} 通りで打ち切りました") });
     }
     // evaluate every pattern
     let results: Vec<Result<Outcome>> = leaves
@@ -596,11 +597,11 @@ pub fn abduce(s: &Session, target: &Atom) -> Result<AbduceOut> {
             let desc = if matches!(comp.hole_types[h as usize], TypeKind::Bool) && ids.len() == 2 {
                 ex.clone()
             } else if !disc.is_empty() {
-                disc.join(" かつ ")
+                disc.join(ls(" and ", " かつ "))
             } else if !all.is_empty() {
-                all.join(" かつ ")
+                all.join(ls(" and ", " かつ "))
             } else {
-                "その他".into()
+                ls("other", "その他").into()
             };
             classes.push((vec![], desc, ex));
         }

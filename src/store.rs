@@ -69,15 +69,10 @@ pub fn strip_times(it: &Item) -> Item {
 
 impl Store {
     pub fn open(path: &str) -> Result<Store> {
-        let conn = Connection::open(path).map_err(|e| err_code!(Code::StoreError, "{path} を開けません: {e}"))?;
+        let conn = Connection::open(path).map_err(|e| err_code!(Code::StoreError, "cannot open {path}: {e}" / "{path} を開けません: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS txs (tx INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, note TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS statements (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               module TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL,
-               recorded_at TEXT NOT NULL, retracted_at TEXT, tx INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS st_module ON statements(module, retracted_at);",
+            "CREATE TABLE IF NOT EXISTS txs (tx INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, note TEXT NOT NULL);\n             CREATE TABLE IF NOT EXISTS statements (\n               id INTEGER PRIMARY KEY AUTOINCREMENT,\n               module TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL,\n               recorded_at TEXT NOT NULL, retracted_at TEXT, tx INTEGER NOT NULL);\n             CREATE INDEX IF NOT EXISTS st_module ON statements(module, retracted_at);",
         )?;
         Ok(Store { conn })
     }
@@ -104,7 +99,7 @@ impl Store {
         self.write(|c| {
             let n: i64 = c.query_row("SELECT count(*) FROM statements WHERE module = ?1 AND kind = 'header' AND retracted_at IS NULL", params![module], |r| r.get(0))?;
             if n == 0 {
-                bail_code!(Code::InvalidInput, "モジュール {module} はストアにありません（先に load してください）");
+                bail_code!(Code::InvalidInput, "module {module} is not in the store (load it first)" / "モジュール {module} はストアにありません（先に load してください）");
             }
             let (tx, at) = begin(c, at, &format!("assert {module}"))?;
             let it = strip_times(it);
@@ -120,8 +115,8 @@ impl Store {
         self.write(|c| {
             let kind: Option<String> = c.query_row("SELECT kind FROM statements WHERE id = ?1 AND retracted_at IS NULL", params![id], |r| r.get(0)).optional()?;
             match kind.as_deref() {
-                None => bail_code!(Code::InvalidInput, "有効な記録 {id} はありません"),
-                Some("header") => bail_code!(Code::InvalidInput, "モジュールの見出しは撤回できません"),
+                None => bail_code!(Code::InvalidInput, "no active record {id}" / "有効な記録 {id} はありません"),
+                Some("header") => bail_code!(Code::InvalidInput, "a module header cannot be retracted" / "モジュールの見出しは撤回できません"),
                 _ => {}
             }
             let (tx, at) = begin(c, at, &format!("retract {id}"))?;
@@ -197,7 +192,7 @@ fn begin(c: &Connection, at: Option<&str>, note: &str) -> Result<(i64, String)> 
     let last: Option<String> = c.query_row("SELECT max(at) FROM txs", [], |r| r.get(0)).optional()?.flatten();
     if let Some(l) = last {
         if at < l {
-            bail_code!(Code::InvalidInput, "記録時刻 {at} は最後の記録 {l} より前です（記録は追記のみです）");
+            bail_code!(Code::InvalidInput, "recording time {at} is before the last record {l} (the store is append-only)" / "記録時刻 {at} は最後の記録 {l} より前です（記録は追記のみです）");
         }
     }
     c.execute("INSERT INTO txs(at, note) VALUES (?1, ?2)", params![at, note])?;

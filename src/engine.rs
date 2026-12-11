@@ -1,6 +1,7 @@
 //! Native Datalog kernel: stratified negation (`unless`), three-valued holes,
 //! authority-restricted copies for sealed rules, semi-naive evaluation and proofs.
 
+use crate::lang::ls;
 use crate::contract::Code;
 use crate::ext::Ext;
 use crate::ir::*;
@@ -64,8 +65,8 @@ impl Syms {
     pub fn str(&self, i: u32) -> String {
         match self.inner.read().unwrap().strs.get(i as usize) {
             Some(s) => s.clone(),
-            None if i > OTHER_BASE => format!("（他の値 {}）", u32::MAX - i),
-            None => format!("（不明な記号 {i}）"),
+            None if i > OTHER_BASE => l!("(other value {})" / "（他の値 {}）", u32::MAX - i),
+            None => l!("(unknown symbol {i})" / "（不明な記号 {i}）"),
         }
     }
     pub fn to_v(&self, v: &Value) -> Result<V> {
@@ -253,7 +254,7 @@ impl Compiled {
         if let Some(&p) = self.pred_ids.get(name) {
             let have = self.preds[p as usize].arity;
             if have != arity {
-                bail_code!(Code::InvalidKb, "述語 {name} の引数の数が合いません（{have} と {arity}）");
+                bail_code!(Code::InvalidKb, "predicate {name} has inconsistent arity ({have} and {arity})" / "述語 {name} の引数の数が合いません（{have} と {arity}）");
             }
             return Ok(p);
         }
@@ -268,7 +269,7 @@ impl Compiled {
             Term::Var { name } => CTerm::Var(vm.get(name)),
             Term::Const { value } => CTerm::Const(self.syms.to_v(value)?),
             Term::Hole { name } => {
-                let h = *self.hole_ids.get(name).ok_or_else(|| err_code!(Code::InvalidKb, "?{name} は宣言されていません"))?;
+                let h = *self.hole_ids.get(name).ok_or_else(|| err_code!(Code::InvalidKb, "?{name} is not declared" / "?{name} は宣言されていません"))?;
                 self.holes_used.insert(h);
                 CTerm::Hole(h)
             }
@@ -283,7 +284,7 @@ impl Compiled {
             let mut hs = vec![];
             term_holes(t, &mut hs);
             if !hs.is_empty() {
-                bail_code!(Code::InvalidKb, "hole は比較の中だけで使えます（{}）", a.pred);
+                bail_code!(Code::InvalidKb, "a hole can only be used inside a comparison ({})" / "hole は比較の中だけで使えます（{}）", a.pred);
             }
             args.push(self.cterm(t, vm)?);
         }
@@ -376,7 +377,7 @@ impl Compiled {
                 }
             };
             let free: Vec<String> = vs.into_iter().filter(|v| !bound.contains(v)).collect();
-            bail_code!(Code::InvalidKb, "{what}: 変数 {} の値が条件から決まりません（安全でないルール）", free.join(", "));
+            bail_code!(Code::InvalidKb, "{what}: variable {} is not bound by the conditions (unsafe rule)" / "{what}: 変数 {} の値が条件から決まりません（安全でないルール）", free.join(", "));
         }
         Ok((out, bound))
     }
@@ -424,7 +425,7 @@ impl Compiled {
             };
             self.add_rule(&format!("{id}#unless{k}"), &haux, &body, &[], level, false, o, item.clone(), kb_idx)?;
             let pid = self.pred_ids[&name];
-            self.preds[pid as usize].display = format!("{id} の unless 条件");
+            self.preds[pid as usize].display = l!("unless condition of {id}" / "{id} の unless 条件");
             self.unless_text.insert(pid, (kb_idx, clause.clone(), shared.clone()));
             pending.push(Pending::Neg(haux));
         }
@@ -433,11 +434,11 @@ impl Compiled {
         let mut hv = vec![];
         head.args.iter().for_each(|t| term_vars(t, &mut hv));
         if let Some(v) = hv.iter().find(|v| !bound.contains(*v)) {
-            bail_code!(Code::InvalidKb, "{id}: 結論の変数 {v} が条件で決まりません（安全でないルール）");
+            bail_code!(Code::InvalidKb, "{id}: head variable {v} is not bound by the conditions (unsafe rule)" / "{id}: 結論の変数 {v} が条件で決まりません（安全でないルール）");
         }
         let h = self.catom(head, &mut vm)?;
         if self.preds[h.pred as usize].external {
-            bail_code!(Code::InvalidKb, "{id}: external 述語 {} は結論にできません", head.pred);
+            bail_code!(Code::InvalidKb, "{id}: external predicate {} cannot be a rule head" / "{id}: external 述語 {} は結論にできません", head.pred);
         }
         self.rules.push(CRule { id: id.to_string(), origin, head: h, body, var_names: vm.names, level, sealed, copy: false, item, masks: vec![] });
         Ok(())
@@ -569,11 +570,11 @@ pub fn compile(kb: &Kb, opts: &CompileOpts, syms: Arc<Syms>) -> Result<Compiled>
         }
         let p = c.pred(&f.fact.atom.pred, f.fact.atom.args.len())?;
         if c.preds[p as usize].external {
-            bail_code!(Code::InvalidKb, "external 述語 {} に fact は書けません", f.fact.atom.pred);
+            bail_code!(Code::InvalidKb, "external predicate {} cannot have facts" / "external 述語 {} に fact は書けません", f.fact.atom.pred);
         }
         let tuple = f.fact.atom.args.iter().map(|t| match t {
             Term::Const { value } => c.syms.to_v(value),
-            _ => Err(err_code!(Code::InvalidKb, "fact の引数は値だけです")),
+            _ => Err(err_code!(Code::InvalidKb, "fact arguments must be values" / "fact の引数は値だけです")),
         });
         let tuple: Vec<V> = tuple.collect::<Result<_>>()?;
         c.base.push(Base { pred: p, tuple: tuple.into(), origin: BaseOrigin::Fact(i), item: f.id.clone(), level: f.level, unconfirmed: false });
@@ -591,7 +592,7 @@ pub fn compile(kb: &Kb, opts: &CompileOpts, syms: Arc<Syms>) -> Result<Compiled>
             .iter()
             .map(|t| match t {
                 Term::Const { value } => c.syms.to_v(value),
-                _ => Err(err_code!(Code::InvalidKb, "assume の引数は値だけです")),
+                _ => Err(err_code!(Code::InvalidKb, "assume arguments must be values" / "assume の引数は値だけです")),
             })
             .collect::<Result<_>>()?;
         let level = if a.a.confirmed { top } else { 0 };
@@ -627,7 +628,7 @@ pub fn compile(kb: &Kb, opts: &CompileOpts, syms: Arc<Syms>) -> Result<Compiled>
         let head = Atom { pred: name.clone(), args: vars.iter().map(|n| Term::Var { name: n.clone() }).collect() };
         c.add_rule(&k.id, &head, &when, &unless, k.level, false, Origin::Viol(ci), None, ci)?;
         let pid = c.pred_ids[&name];
-        c.preds[pid as usize].display = format!("違反 {}", k.id);
+        c.preds[pid as usize].display = l!("violation {}" / "違反 {}", k.id);
         c.viol.insert(ci, (pid, vars));
     }
     // sealed rules: an `unless` only counts what can be derived at or above the rule's authority
@@ -800,7 +801,7 @@ fn stratify(c: &mut Compiled) {
         for &(w, neg) in es {
             if neg && scc_of[v] == scc_of[w] {
                 c.stratified = false;
-                let msg = format!("{} と {} が unless を通して循環しています", c.preds[v].display, c.preds[w].display);
+                let msg = l!("{} and {} form a cycle through unless" / "{} と {} が unless を通して循環しています", c.preds[v].display, c.preds[w].display);
                 if !c.nonstrat.contains(&msg) {
                     c.nonstrat.push(msg);
                 }
@@ -1089,7 +1090,7 @@ impl<'a> Ctx<'a> {
         if s % 4096 == 0 {
             if let Some(d) = self.limits.deadline {
                 if Instant::now() > d {
-                    *self.stop.borrow_mut() = Some("時間の上限に達しました".into());
+                    *self.stop.borrow_mut() = Some(ls("time limit reached", "時間の上限に達しました").into());
                 }
             }
         }
@@ -1277,7 +1278,7 @@ impl Compiled {
         let mut model = Model { c: self.new_db(cfg), p: if two { Some(self.new_db(cfg)) } else { None }, conds: BTreeSet::new(), partial: None, tuples: 0, unknown_holes: unknown };
         if !self.stratified {
             if two {
-                bail_code!(Code::SolverError, "unless の循環があるため ASP で解きますが、未回答の hole（{}）があると解けません", model.unknown_holes.iter().map(|h| self.hole_short(*h)).collect::<Vec<_>>().join(", "));
+                bail_code!(Code::SolverError, "unless forms a cycle, so ASP is used, which cannot handle unanswered holes ({})" / "unless の循環があるため ASP で解きますが、未回答の hole（{}）があると解けません", model.unknown_holes.iter().map(|h| self.hole_short(*h)).collect::<Vec<_>>().join(", "));
             }
             crate::asp::stable_into(self, cfg, &mut model)?;
             return Ok(model);
@@ -1298,7 +1299,7 @@ impl Compiled {
             }
         }
         if let Some(e) = cfg.ext.take_error() {
-            return Err(crate::contract::prefixed(e, "外部データ"));
+            return Err(crate::contract::prefixed(e, ls("external data", "外部データ")));
         }
         model.conds = conds.into_inner();
         model.partial = stop.into_inner();
@@ -1426,7 +1427,7 @@ impl Compiled {
             }
             let total: u64 = steps.get();
             if cfg.limits.max_tuples > 0 && target.rels.iter().map(|r| r.tuples.len() as u64).sum::<u64>() > cfg.limits.max_tuples {
-                *stop.borrow_mut() = Some(format!("導出数の上限 {} に達しました", cfg.limits.max_tuples));
+                *stop.borrow_mut() = Some(l!("derivation limit {} reached" / "導出数の上限 {} に達しました", cfg.limits.max_tuples));
             }
             let _ = total;
             if !any || stop.borrow().is_some() {
@@ -1566,7 +1567,7 @@ impl<'a> ProofCtx<'a> {
                 let t: Vec<String> = a.args.iter().map(term).collect();
                 let base = if t.is_empty() { self.comp.display_pred(a.pred).to_string() } else { format!("{}({})", self.comp.display_pred(a.pred), t.join(", ")) };
                 match self.comp.preds[a.pred as usize].name.rsplit_once("@L").and_then(|(_, l)| l.parse::<u8>().ok()) {
-                    Some(l) => format!("{base}（{} 以上の根拠では）", self.kb.level_name(l)),
+                    Some(l) => l!("{base} (counting only evidence at {} or above)" / "{base}（{} 以上の根拠では）", self.kb.level_name(l)),
                     None => base,
                 }
             }
@@ -1581,8 +1582,8 @@ impl<'a> ProofCtx<'a> {
             CTerm::Var(v) => self.comp.syms.show(b[*v as usize]),
             CTerm::Const(c) => self.comp.syms.show(*c),
             CTerm::Hole(h) => match self.holes.get(*h as usize).copied().flatten() {
-                Some(v) => format!("{}（回答 {}）", self.comp.hole_short(*h), self.comp.syms.show(v)),
-                None => format!("{}（未回答）", self.comp.hole_short(*h)),
+                Some(v) => l!("{} (answered {})" / "{}（回答 {}）", self.comp.hole_short(*h), self.comp.syms.show(v)),
+                None => l!("{} (unanswered)" / "{}（未回答）", self.comp.hole_short(*h)),
             },
             CTerm::Arith(op, l, r) => format!("({} {} {})", self.term_inst(l, b), op.symbol(), self.term_inst(r, b)),
         }
@@ -1734,12 +1735,7 @@ mod tests {
 
     #[test]
     fn negation_and_exceptions() {
-        let src = "fact req(\"a\")
-fact req(\"b\")
-fact urgent(\"b\")
-rule r1: deny(X) when req(X) unless urgent(X)
-rule r2: ok(X) when req(X) unless deny(X)
-";
+        let src = "fact req(\"a\")\nfact req(\"b\")\nfact urgent(\"b\")\nrule r1: deny(X) when req(X) unless urgent(X)\nrule r2: ok(X) when req(X) unless deny(X)\n";
         let (_, c, m, _) = run(src, &[]);
         assert!(has(&c, &m.c, "deny(\"a\")"));
         assert!(!has(&c, &m.c, "deny(\"b\")"));
@@ -1749,11 +1745,7 @@ rule r2: ok(X) when req(X) unless deny(X)
 
     #[test]
     fn three_valued_holes() {
-        let src = "hole ?h : bool
-fact req(\"a\")
-rule r1: ok(X) when req(X), ?h == true
-rule r2: no(X) when req(X) unless ok(X)
-";
+        let src = "hole ?h : bool\nfact req(\"a\")\nrule r1: ok(X) when req(X), ?h == true\nrule r2: no(X) when req(X) unless ok(X)\n";
         let (_, c, m, _) = run(src, &[]);
         assert!(!has(&c, &m.c, "ok(\"a\")") && has(&c, m.possible(), "ok(\"a\")"));
         assert!(!has(&c, &m.c, "no(\"a\")") && has(&c, m.possible(), "no(\"a\")"));
@@ -1763,15 +1755,11 @@ rule r2: no(X) when req(X) unless ok(X)
 
     #[test]
     fn sealed_ignores_lower_authority() {
-        let src = "fact req(\"a\")
-sealed rule r1 [authority: statutory]: deny(X) when req(X) unless release(X)
-rule r2 [authority: team_rule]: release(X) when req(X)
-";
+        let src = "fact req(\"a\")\nsealed rule r1 [authority: statutory]: deny(X) when req(X) unless release(X)\nrule r2 [authority: team_rule]: release(X) when req(X)\n";
         let (_, c, m, _) = run(src, &[]);
         assert!(has(&c, &m.c, "release(\"a\")"));
         assert!(has(&c, &m.c, "deny(\"a\")"));
-        let src2 = format!("{src}fact release(\"a\")
-");
+        let src2 = format!("{src}fact release(\"a\")\n");
         let (_, c, m, _) = run(&src2, &[]);
         assert!(!has(&c, &m.c, "deny(\"a\")"));
     }
@@ -1782,16 +1770,14 @@ rule r2 [authority: team_rule]: release(X) when req(X)
         let a = syms.intern("a");
         let (x, y) = (Syms::other(1), Syms::other(2));
         assert_eq!(syms.len(), 1);
-        assert_eq!(syms.str(x), "（他の値 1）");
+        assert_eq!(syms.str(x), "(other value 1)");
         assert!(compare(&syms, CmpOp::Ne, V::Str(x), V::Str(a)) && compare(&syms, CmpOp::Ne, V::Str(x), V::Str(y)));
         assert!(compare(&syms, CmpOp::Eq, V::Str(x), V::Str(Syms::other(1))));
     }
 
     #[test]
     fn time_validity() {
-        let src = "fact p(1) @valid(\"2026-01-01\", \"2026-03-31\")
-fact p(2) @valid(\"2026-04-01\", _)
-";
+        let src = "fact p(1) @valid(\"2026-01-01\", \"2026-03-31\")\nfact p(2) @valid(\"2026-04-01\", _)\n";
         let (_, c, m, _) = run(src, &[]);
         assert!(!has(&c, &m.c, "p(1)") && has(&c, &m.c, "p(2)"));
         assert_eq!(c.excluded_by_time.len(), 1);

@@ -47,8 +47,8 @@ def validate(doc, args):
             validate(x, args[1:])
 
 
-def run(*args, ok_codes=(0,), stdin=None):
-    p = subprocess.run([D, *args], capture_output=True, text=True, input=stdin)
+def run(*args, ok_codes=(0,), stdin=None, env=None):
+    p = subprocess.run([D, *args], capture_output=True, text=True, input=stdin, env=None if env is None else {**os.environ, **env})
     if p.returncode not in ok_codes:
         raise AssertionError(f"exit {p.returncode}: {' '.join(args)}\n{p.stderr}")
     if "--json" in args or (args and args[0] == "parse"):
@@ -143,7 +143,7 @@ check("infer override: 下位権限の解除は効かない", r["holds"] == "tru
 
 r = j("diagnose", "--goal", 'allow("req5")', K, *V)
 why = r["goal"]["why_not"]
-check("diagnose why-not: carol の役割は有効期間外と説明", r["goal"]["holds"] == "false" and any("有効期間外" in w["reason"] for w in why), why)
+check("diagnose why-not: carol の役割は有効期間外と説明", r["goal"]["holds"] == "false" and any("outside their validity period" in w["reason"] for w in why), why)
 
 # ---------------------------------------------------------------- impact diff
 NEW = "packs/iam_guard/changes/prod_guard_2_2.daigo"
@@ -169,13 +169,13 @@ r = j("verify-plan", K, *V, "--step", 'enable_mfa("bob")', "--step", 'grant_role
 check("verify_plan: MFA を先に有効にすれば OK、ゴールも成り立つ", r["verdict"] == "ok" and r["goal"]["holds"] == "true" and r["total_cost"] == 4, (r["verdict"], r.get("reason")))
 r = j("verify-plan", K, *V, "--step", 'release_hold("dave")', "--step", 'execute("req3")')
 reasons = [a["reason"] for a in r["steps"][1]["why_not"]]
-check("verify_plan: 部署権限の凍結解除では sealed の禁止は外れない", r["verdict"] == "ng" and r["failed_at"] == 2 and any("例外" in x for x in reasons), reasons)
+check("verify_plan: 部署権限の凍結解除では sealed の禁止は外れない", r["verdict"] == "ng" and r["failed_at"] == 2 and any("exception" in x for x in reasons), reasons)
 r = j("verify-plan", K, *V, "--step", 'execute("req4")')
 check("verify_plan: 前提が hole しだいなら未確定", r["verdict"] == "unknown" and r["steps"][0]["pre"] == "unknown", r["verdict"])
 r = j("verify-plan", K, *V, "--step", 'execute("req4")', "-a", "change_rows=50")
 check("verify_plan: 回答すれば OK、ただし未確認の仮定に依存", r["verdict"] == "ok" and r["requires_confirmation"], r)
 p = run("verify-plan", K, *V, "--step", 'execute("req1", "x")', ok_codes=(2,))
-check("verify_plan: 引数の数の誤りはエラー", "引数は 1 個" in p.stderr, p.stderr)
+check("verify_plan: 引数の数の誤りはエラー", "takes 1 argument" in p.stderr, p.stderr)
 r = j("plan", 'sec.admin("bob")', K, *V)
 check("plan: 違反を避けて MFA → 管理者付与（コスト 4）", r["found"] and r["steps"] == ['ops.runbook.enable_mfa("bob")', 'ops.runbook.grant_role("bob", "admin")'] and r["cost"] == 4 and r["trace"]["verdict"] == "ok", r.get("steps"))
 r = j("plan", 'allow("req3")', K, *V, "--max-steps", "2")
@@ -260,10 +260,10 @@ if HAS_L3:
     check("L3: 真偽の答えは推定なので適用しない", [a["hole"] for a in t["answers"]] == ["ops.prod_guard.change_rows"] and len(t["suggested_answers"]) == 2, t)
     check("L3: 仮定に依存する結論は確認が必要", '"requires_confirmation": true' in json.dumps(r["result"]), r["result"])
     r = ask("[fake-quote] 依頼 req6 を通したい")
-    check("L3: 入力にない引用は仮定に降格", r["translation"]["facts"][0]["kind"] == "assume" and "引用" in r["translation"]["facts"][0]["reason"], r["translation"])
+    check("L3: 入力にない引用は仮定に降格", r["translation"]["facts"][0]["kind"] == "assume" and "quoted" in r["translation"]["facts"][0]["reason"], r["translation"])
     r = ask("[misplaced] req6: bob が prod の orders に write")
     msgs = [e["message"] for e in r["attempts"][0]["errors"]]
-    check("L3: 既知の値の位置の誤りを差し戻す", r["status"] == "answered" and any("actor の値" in m for m in msgs), msgs)
+    check("L3: 既知の値の位置の誤りを差し戻す", r["status"] == "answered" and any("a value of actor" in m for m in msgs), msgs)
     r = ask("[circular] bob は admin ですか？")
     e = r["attempts"][0]["errors"]
     check("L3: ゴールを事実として書いた翻訳は差し戻し、既知の事実は加えない", r["status"] == "answered" and e[0]["at"] == "facts[0]" and [f["kind"] for f in r["translation"]["facts"]] == ["known"] and r["result"]["holds"] == "false", (e, r.get("translation")))
@@ -285,7 +285,7 @@ if HAS_L3:
         with open(bad, "w", encoding="utf-8") as f:
             f.write(json.dumps({"input": "x", "output": {"kind": "query", "op": "infer", "goal": {"pred": "ops.prod_guard.alow", "args": ["a"]}}}) + "\n")
         p = run("ask", "[cegis] x", K, *LLM, "--examples", bad, ok_codes=(2,))
-        check("L3: 知識ベースと合わない翻訳例は読み込まない", "例が知識ベースと合いません" in p.stderr, p.stderr)
+        check("L3: 知識ベースと合わない翻訳例は読み込まない", "does not match the knowledge base" in p.stderr, p.stderr)
         saved = os.path.join(td, "in.daigo")
         out = json.loads(run("ask", "[ja] 依頼 req6: bob が本番の注文テーブルを書き換えたい。50 行", K, *LLM, "--save-input", saved, "--receipt", "--state", td, "--json").stdout)
         text = open(saved, encoding="utf-8").read()
@@ -329,7 +329,7 @@ check("exec 外部取得: 超過は t2 だけ", [x["instance"] for x in r["rows"
 t0 = time.time()
 p = run("infer", "up(X)", "tests/fixtures/slow", "--allow-exec", "--exec-timeout-ms", "300", ok_codes=(3,))
 dt = time.time() - t0
-check(f"exec: 制限時間で止める（{dt:.2f} 秒）", dt < 2 and "ms で終わりませんでした" in p.stderr, p.stderr)
+check(f"exec: 制限時間で止める（{dt:.2f} 秒）", dt < 2 and "did not finish within 300 ms" in p.stderr, p.stderr)
 
 r = j("abduce", 'mine("svc1")', "tests/fixtures/strhole")
 cls = r["questions"][0]["classes"] if r["questions"] else []
@@ -552,7 +552,7 @@ if SCHEMAS:
 v = json.loads(run("verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--verdict", "--json", ok_codes=(1,)).stdout)["result"]
 check("判定: verify-plan --verdict は違反した制約を返す", v["verdict"] == "deny" and v["violations"] == ["sec.core.c_admin_mfa"] and v["failed_at"] == 1, v)
 p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", ok_codes=(0,), stdin=json.dumps(inputs["allow"]))
-check("判定: 人向けの表示", p.stdout.startswith("判定: allow（許可）"), p.stdout)
+check("判定: 人向けの表示", p.stdout.startswith("verdict: allow (allowed)"), p.stdout)
 
 for name, inp, code in [
     ("ルールで導かれる述語は書けない", {"facts": [{"pred": "allow", "args": ["h9"]}]}, "invalid_input"),
@@ -577,6 +577,66 @@ with tempfile.TemporaryDirectory() as td:
     check("入力: Receipt は入力ファイルなしで再生できる", json.loads(rp.stdout)["result"]["ok"], rp.stdout)
     p = run("run", K, "packs/iam_guard/queries.daigo", *V, "--input-json", "-", "--json", ok_codes=(0, 1, 4), stdin=json.dumps(inputs["allow"]))
     check("入力: run でも全照会に同じ入力を使う", len(json.loads(p.stdout)["result"]["results"]) > 1)
+
+# ---------------------------------------------------------------- language of human-facing output
+def same_shape(a, b):
+    """Equal except for string values: the language changes text, never structure."""
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(same_shape(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return isinstance(b, list) and len(a) == len(b) and all(same_shape(x, y) for x, y in zip(a, b))
+    return isinstance(b, str) if isinstance(a, str) else a == b
+
+
+JA = {"DAIGO_LANG": "ja"}
+p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", "--lang", "ja", stdin=json.dumps(inputs["allow"]))
+check("言語: --lang ja で日本語の表示", p.stdout.startswith("判定: allow（許可）"), p.stdout)
+p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", stdin=json.dumps(inputs["allow"]), env=JA)
+check("言語: DAIGO_LANG=ja でも日本語", p.stdout.startswith("判定: allow（許可）"), p.stdout)
+p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", "--lang=en", stdin=json.dumps(inputs["allow"]), env=JA)
+check("言語: --lang は DAIGO_LANG より優先", p.stdout.startswith("verdict: allow (allowed)"), p.stdout)
+p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", stdin=json.dumps(inputs["allow"]), env={"DAIGO_LANG": ""})
+check("言語: 既定は英語", p.stdout.startswith("verdict: allow (allowed)"), p.stdout)
+p = run("verify-plan", K, *V, "--step", 'execute("req1", "x")', "--lang", "ja", ok_codes=(2,))
+check("言語: エラーも日本語（コードは同じ）", "エラー（invalid_goal）" in p.stderr and "引数は 1 個" in p.stderr, p.stderr)
+p = run("--lang", "ja", "infer", "--help")
+check("言語: --help も日本語", "演繹" in p.stdout and "--lang" in p.stdout, p.stdout[:300])
+p = run("infer", "--help")
+check("言語: --help は既定で英語", "deduction" in p.stdout and "--lang" in p.stdout, p.stdout[:300])
+p = subprocess.run([D, "infer", "x", K, "--lang", "de"], capture_output=True, text=True)
+check("言語: 知らない言語は usage エラー", p.returncode == 2, (p.returncode, p.stderr))
+for name, args in [
+    ("infer", ["infer", 'deny("req1")', K, *V]),
+    ("abduce", ["abduce", 'allow("req4")', K, *V]),
+    ("diagnose", ["diagnose", K, f"{S}/conflict", *V]),
+    ("diagnose why-not", ["diagnose", "--goal", 'allow("req5")', K, *V]),
+    ("audit", ["audit", K, *V]),
+    ("verify_plan", ["verify-plan", K, *V, "--step", 'release_hold("dave")', "--step", 'execute("req3")']),
+    ("plan", ["plan", 'sec.admin("bob")', K, *V]),
+    ("diff", ["diff", K, "--new", NEW, *V]),
+    ("run", ["run", K, "packs/iam_guard/queries.daigo", *V]),
+    ("verdict", ["verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--verdict"]),
+    ("error", ["infer", "nope(X)", K]),
+]:
+    pe = run(*args, "--json", ok_codes=(0, 1, 2, 4))
+    pj = run(*args, "--json", "--lang", "ja", ok_codes=(0, 1, 2, 4))
+    te, tj = run(*args, ok_codes=(0, 1, 2, 4)), run(*args, "--lang", "ja", ok_codes=(0, 1, 2, 4))
+    jp = any("\u3040" <= c <= "\u30ff" for c in tj.stdout + tj.stderr)
+    check(f"言語: {name} の JSON は言語で形が変わらない（ja も schemas に合う）", same_shape(json.loads(pe.stdout), json.loads(pj.stdout)) and pe.returncode == pj.returncode, name)
+    check(f"言語: {name} の人向け表示は en / ja とも出る", te.returncode == tj.returncode == pe.returncode and (te.stdout or te.stderr) and jp, (te.stdout[:200], tj.stdout[:200]))
+with tempfile.TemporaryDirectory() as td:
+    out = json.loads(run("verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--receipt", "--state", td, "--json", "--lang", "ja", ok_codes=(1,)).stdout)
+    rp = json.loads(run("replay", out["receipt_path"], "--state", td, "--json").stdout)["result"]
+    check("言語: 日本語で発行した Receipt を英語で再生できる", rp["ok"] and rp["result_match"] and rp["proof_match"], rp)
+    out = json.loads(run("verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--receipt", "--state", td, "--json", ok_codes=(1,)).stdout)
+    rp = json.loads(run("replay", out["receipt_path"], "--state", td, "--json", "--lang", "ja").stdout)["result"]
+    check("言語: 英語で発行した Receipt を日本語で再生できる", rp["ok"] and rp["result_match"] and rp["proof_match"], rp)
+init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+for lang, word in [("en", "deterministic reasoning kernel"), ("ja", "決定論的な推論カーネル")]:
+    p = subprocess.run([D, "serve", "--mcp", K, *V, "--lang", lang], input=json.dumps(init) + "\n" + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n", capture_output=True, text=True, timeout=120)
+    msgs = [json.loads(x) for x in p.stdout.splitlines() if x.strip()]
+    tools = next(m for m in msgs if m.get("id") == 2)["result"]["tools"]
+    check(f"言語: MCP の instructions と説明も {lang}", word in msgs[0]["result"].get("instructions", "") and all(t["description"] for t in tools), msgs[0]["result"].get("instructions"))
 
 # snapshots: the JSON of these commands must not change unless the schema version changes
 SNAP = "tests/snapshots"

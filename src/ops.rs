@@ -6,7 +6,7 @@ use crate::ext::{Ext, FetchRecord};
 use crate::ir::*;
 use crate::kb::Kb;
 use crate::util::{format_date, parse_date, today};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -37,9 +37,9 @@ pub fn parse_answer(kb: &Kb, key: &str, raw: &str) -> Result<(String, Value)> {
         TypeKind::Bool => match raw {
             "true" | "yes" | "はい" => Value::Bool(true),
             "false" | "no" | "いいえ" => Value::Bool(false),
-            _ => bail!("?{key} は true / false で答えてください"),
+            _ => tbail!("answer ?{key} with true or false" / "?{key} は true / false で答えてください"),
         },
-        TypeKind::Int { .. } | TypeKind::Money { .. } => Value::Int(raw.replace('_', "").parse().map_err(|_| anyhow!("?{key} は整数で答えてください"))?),
+        TypeKind::Int { .. } | TypeKind::Money { .. } => Value::Int(raw.replace('_', "").parse().map_err(|_| tanyhow!("answer ?{key} with an integer" / "?{key} は整数で答えてください"))?),
         TypeKind::Date => {
             parse_date(raw)?;
             Value::Date(raw.to_string())
@@ -55,7 +55,7 @@ pub fn check_value(ty: &TypeKind, v: &Value) -> Result<()> {
         (TypeKind::Bool, Value::Bool(_)) => Ok(()),
         (TypeKind::Int { min, max }, Value::Int(i)) | (TypeKind::Money { min, max }, Value::Int(i)) => {
             if min.map_or(false, |m| *i < m) || max.map_or(false, |m| *i > m) {
-                bail!("{i} は範囲 {}..{} の外です", min.map(|x| x.to_string()).unwrap_or_default(), max.map(|x| x.to_string()).unwrap_or_default());
+                tbail!("{i} is outside the range {}..{}" / "{i} は範囲 {}..{} の外です", min.map(|x| x.to_string()).unwrap_or_default(), max.map(|x| x.to_string()).unwrap_or_default());
             }
             Ok(())
         }
@@ -64,11 +64,11 @@ pub fn check_value(ty: &TypeKind, v: &Value) -> Result<()> {
             if values.contains(s) {
                 Ok(())
             } else {
-                bail!("\"{s}\" は {} のどれでもありません", values.join(" / "))
+                tbail!("\"{s}\" is not one of {}" / "\"{s}\" は {} のどれでもありません", values.join(" / "))
             }
         }
         (TypeKind::Str, Value::Str(_)) | (TypeKind::Id, Value::Str(_)) => Ok(()),
-        _ => bail!("型が合いません"),
+        _ => tbail!("type mismatch" / "型が合いません"),
     }
 }
 
@@ -130,9 +130,9 @@ pub struct Goal {
 }
 
 pub fn goal(comp: &Compiled, a: &Atom) -> Result<Goal> {
-    let pred = *comp.pred_ids.get(&a.pred).ok_or_else(|| err_code!(Code::InvalidGoal, "述語 {} はこの時点で有効なルールや事実にありません", a.pred))?;
+    let pred = *comp.pred_ids.get(&a.pred).ok_or_else(|| err_code!(Code::InvalidGoal, "predicate {} has no rules or facts valid at this time" / "述語 {} はこの時点で有効なルールや事実にありません", a.pred))?;
     if comp.preds[pred as usize].arity != a.args.len() {
-        bail_code!(Code::InvalidGoal, "{} の引数は {} 個です", a.pred, comp.preds[pred as usize].arity);
+        bail_code!(Code::InvalidGoal, "{} takes {} argument(s)" / "{} の引数は {} 個です", a.pred, comp.preds[pred as usize].arity);
     }
     let mut pattern = vec![];
     let mut vars: Vec<(String, usize)> = vec![];
@@ -150,7 +150,7 @@ pub fn goal(comp: &Compiled, a: &Atom) -> Result<Goal> {
                     }
                 }
             }
-            _ => bail_code!(Code::InvalidGoal, "ゴールの引数には値か変数だけを書いてください"),
+            _ => bail_code!(Code::InvalidGoal, "goal arguments must be values or variables" / "ゴールの引数には値か変数だけを書いてください"),
         }
     }
     Ok(Goal { pred, pattern, same, text: crate::syntax::atom_text(a) })

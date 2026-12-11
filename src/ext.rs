@@ -4,7 +4,7 @@ use crate::engine::{Syms, V};
 use crate::ir::{ExternalDecl, TypeKind, Value};
 use crate::kb::Kb;
 use crate::util::{now_rfc3339, run_limited};
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -39,7 +39,7 @@ impl ExecPolicy {
     /// Runs `sh -c cmd` with JSON on stdin; returns stdout.
     pub fn run(&self, what: &str, cmd: &str, input: &[u8], env: &[(&str, &str)]) -> Result<Vec<u8>> {
         if !self.allow {
-            bail_code!(Code::ExecDenied, "{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
+            bail_code!(Code::ExecDenied, "{what}: exec: commands are disabled (pass --allow-exec if this knowledge base may run commands)" / "{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
         }
         let mut c = std::process::Command::new("sh");
         c.arg("-c").arg(cmd);
@@ -47,10 +47,10 @@ impl ExecPolicy {
             c.env(k, v);
         }
         let out = run_limited(c, input, Some(std::time::Duration::from_millis(self.timeout_ms)), self.max_output)
-            .map_err(|e| err_code!(Code::ExternalError, "{what}: コマンドを実行できません: {e}"))?
-            .ok_or_else(|| err_code!(Code::ExternalError, "{what}: コマンドが {} ms で終わりませんでした", self.timeout_ms))?;
+            .map_err(|e| err_code!(Code::ExternalError, "{what}: cannot run the command: {e}" / "{what}: コマンドを実行できません: {e}"))?
+            .ok_or_else(|| err_code!(Code::ExternalError, "{what}: the command did not finish within {} ms" / "{what}: コマンドが {} ms で終わりませんでした", self.timeout_ms))?;
         if !out.status.success() {
-            bail_code!(Code::ExternalError, "{what}: コマンドが失敗しました（{}）: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+            bail_code!(Code::ExternalError, "{what}: the command failed ({}): {}" / "{what}: コマンドが失敗しました（{}）: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(out.stdout)
     }
@@ -75,10 +75,10 @@ pub struct Ext {
 fn json_to_value(j: &serde_json::Value, ty: &TypeKind) -> Result<Value> {
     Ok(match (j, ty) {
         (serde_json::Value::Bool(b), _) => Value::Bool(*b),
-        (serde_json::Value::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| anyhow!("整数ではありません: {n}"))?),
+        (serde_json::Value::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| tanyhow!("not an integer: {n}" / "整数ではありません: {n}"))?),
         (serde_json::Value::String(s), TypeKind::Date) => Value::Date(s.clone()),
         (serde_json::Value::String(s), _) => Value::Str(s.clone()),
-        _ => bail!("外部データの値が読めません: {j}"),
+        _ => tbail!("cannot read a value in external data: {j}" / "外部データの値が読めません: {j}"),
     })
 }
 
@@ -147,13 +147,13 @@ impl Ext {
                 return Ok(ids.iter().map(|i| (*i, g.rows[*i as usize].1.clone())).collect());
             }
         }
-        let (decl, tys) = self.decls.get(pred).ok_or_else(|| anyhow!("{pred} は external ではありません"))?;
+        let (decl, tys) = self.decls.get(pred).ok_or_else(|| tanyhow!("{pred} is not external" / "{pred} は external ではありません"))?;
         let args: Vec<Option<Value>> = pattern.iter().map(|o| o.map(|v| self.syms.value(v))).collect();
         let (rows, at): (Vec<Vec<Value>>, String) = if let Some(fz) = &self.frozen {
             fz.iter()
                 .find(|f| f.predicate == pred && f.args == args)
                 .map(|f| (f.rows.clone(), f.at.clone()))
-                .ok_or_else(|| anyhow!("再生: {pred} の外部取得 {args:?} は記録にありません"))?
+                .ok_or_else(|| tanyhow!("replay: the external fetch of {pred} {args:?} is not recorded" / "再生: {pred} の外部取得 {args:?} は記録にありません"))?
         } else {
             let raw = self.pull(decl, tys, &args)?;
             let rows = raw.into_iter().filter(|r| r.len() == tys.len() && args.iter().zip(r).all(|(a, v)| a.as_ref().map_or(true, |a| a == v))).collect();
@@ -162,7 +162,7 @@ impl Ext {
         let mut conv = vec![];
         for r in &rows {
             if r.len() != tys.len() {
-                bail!("{pred}: 外部データの列の数が宣言と違います");
+                tbail!("{pred}: external data has a different number of columns than declared" / "{pred}: 外部データの列の数が宣言と違います");
             }
             let t: Vec<V> = r.iter().map(|v| self.syms.to_v(v)).collect::<Result<_>>()?;
             conv.push(t.into_boxed_slice());
@@ -188,7 +188,7 @@ impl Ext {
                     Some(serde_json::Value::Array(a)) => a.clone(),
                     _ => vec![],
                 },
-                _ => bail!("外部データは行の配列にしてください"),
+                _ => tbail!("external data must be an array of rows" / "外部データは行の配列にしてください"),
             };
             let mut out = vec![];
             for row in arr {
@@ -197,7 +197,7 @@ impl Ext {
                     other => vec![other],
                 };
                 if cells.len() != tys.len() {
-                    bail!("{}: 外部データの列の数が宣言と違います", decl.name);
+                    tbail!("{}: external data has a different number of columns than declared" / "{}: 外部データの列の数が宣言と違います", decl.name);
                 }
                 out.push(cells.iter().zip(tys).map(|(c, t)| json_to_value(c, t)).collect::<Result<_>>()?);
             }
@@ -209,7 +209,7 @@ impl Ext {
                 if let Some(j) = g.files.get(path) {
                     j.clone()
                 } else {
-                    let text = std::fs::read_to_string(path).map_err(|e| anyhow!("{}: {path} を読めません: {e}", decl.name))?;
+                    let text = std::fs::read_to_string(path).map_err(|e| tanyhow!("{}: cannot read {path}: {e}" / "{}: {path} を読めません: {e}", decl.name))?;
                     let j: serde_json::Value = serde_json::from_str(&text)?;
                     g.files.insert(path.to_string(), j.clone());
                     j
@@ -223,10 +223,10 @@ impl Ext {
                 "args": args.iter().map(|a| a.as_ref().map(value_to_json).unwrap_or(serde_json::Value::Null)).collect::<Vec<_>>(),
             });
             let stdout = self.exec.run(&decl.name, cmd, req.to_string().as_bytes(), &[])?;
-            let j: serde_json::Value = serde_json::from_slice(&stdout).map_err(|e| anyhow!("{}: コマンドの出力が JSON ではありません: {e}", decl.name))?;
+            let j: serde_json::Value = serde_json::from_slice(&stdout).map_err(|e| tanyhow!("{}: the command output is not JSON: {e}" / "{}: コマンドの出力が JSON ではありません: {e}", decl.name))?;
             return parse_rows(&j);
         }
-        bail!("{}: @via は file:パス か exec:コマンド で書いてください", decl.name)
+        tbail!("{}: write @via as file:<path> or exec:<command>" / "{}: @via は file:パス か exec:コマンド で書いてください", decl.name)
     }
 }
 
@@ -234,7 +234,7 @@ impl Ext {
 pub fn resolve_hole(resolver: &str, hole: &str, ty: &TypeKind, exec: &ExecPolicy) -> Result<Option<Value>> {
     let short = hole.rsplit('.').next().unwrap();
     let j = if let Some(path) = resolver.strip_prefix("file:") {
-        let text = std::fs::read_to_string(path).map_err(|e| anyhow!("?{short}: {path} を読めません: {e}"))?;
+        let text = std::fs::read_to_string(path).map_err(|e| tanyhow!("?{short}: cannot read {path}: {e}" / "?{short}: {path} を読めません: {e}"))?;
         let j: serde_json::Value = serde_json::from_str(&text)?;
         match j.get(hole).or_else(|| j.get(short)) {
             Some(v) => v.clone(),
@@ -242,9 +242,9 @@ pub fn resolve_hole(resolver: &str, hole: &str, ty: &TypeKind, exec: &ExecPolicy
         }
     } else if let Some(cmd) = resolver.strip_prefix("exec:") {
         let stdout = exec.run(&format!("?{short}"), cmd, b"", &[("DAIGO_HOLE", hole)])?;
-        serde_json::from_slice(&stdout).map_err(|e| anyhow!("?{short}: resolver の出力が JSON ではありません: {e}"))?
+        serde_json::from_slice(&stdout).map_err(|e| tanyhow!("?{short}: the resolver output is not JSON: {e}" / "?{short}: resolver の出力が JSON ではありません: {e}"))?
     } else {
-        bail!("?{short}: @resolver は file:パス か exec:コマンド で書いてください");
+        tbail!("?{short}: write @resolver as file:<path> or exec:<command>" / "?{short}: @resolver は file:パス か exec:コマンド で書いてください");
     };
     if j.is_null() {
         return Ok(None);

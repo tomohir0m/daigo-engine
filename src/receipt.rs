@@ -1,11 +1,12 @@
 //! Running a query, Decision Receipts, signing and offline replay.
 
+use crate::lang::{self, ls};
 use crate::ext::FetchRecord;
 use crate::ir::*;
 use crate::kb::{resolve, Kb};
 use crate::ops::Session;
 use crate::util::{hash_json, now_rfc3339, sha256_hex};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,16 +19,16 @@ pub const ENGINE_VERSION: &str = concat!("daigo-", env!("CARGO_PKG_VERSION"));
 pub fn execute(s: &Session, prog: &Program, op: QueryOp, target: Option<&Atom>, steps: &[Atom]) -> Result<serde_json::Value> {
     Ok(match op {
         QueryOp::Audit => serde_json::to_value(crate::audit::audit(s, prog)?)?,
-        QueryOp::Infer => serde_json::to_value(crate::ops::infer(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "infer にはゴールが必要です"))?)?)?,
-        QueryOp::Abduce => serde_json::to_value(crate::abduce::abduce(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "abduce にはゴールが必要です"))?)?)?,
+        QueryOp::Infer => serde_json::to_value(crate::ops::infer(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "infer needs a goal" / "infer にはゴールが必要です"))?)?)?,
+        QueryOp::Abduce => serde_json::to_value(crate::abduce::abduce(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "abduce needs a goal" / "abduce にはゴールが必要です"))?)?)?,
         QueryOp::Diagnose => serde_json::to_value(crate::diagnose::diagnose(s, target)?)?,
         QueryOp::VerifyPlan => {
             if steps.is_empty() {
-                bail_code!(Code::InvalidGoal, "verify_plan には手順（行動の列）が必要です");
+                bail_code!(Code::InvalidGoal, "verify_plan needs steps (a sequence of actions)" / "verify_plan には手順（行動の列）が必要です");
             }
             serde_json::to_value(crate::plan::verify_plan(s, steps, target)?)?
         }
-        QueryOp::Plan => serde_json::to_value(crate::plan::plan(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "plan にはゴールが必要です"))?, s.budget.max_steps.unwrap_or(6) as usize)?)?,
+        QueryOp::Plan => serde_json::to_value(crate::plan::plan(s, target.ok_or_else(|| err_code!(Code::InvalidGoal, "plan needs a goal" / "plan にはゴールが必要です"))?, s.budget.max_steps.unwrap_or(6) as usize)?)?,
     })
 }
 
@@ -161,9 +162,9 @@ fn body_bytes(r: &Receipt) -> Vec<u8> {
 }
 
 pub fn load_key(path: &Path) -> Result<SigningKey> {
-    let hexs = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "鍵 {} を読めません: {e}", path.display()))?;
-    let bytes = hex::decode(hexs.trim()).map_err(|_| err_code!(Code::InvalidInput, "鍵の形式が違います"))?;
-    let arr: [u8; 32] = bytes.try_into().map_err(|_| err_code!(Code::InvalidInput, "鍵の長さが違います"))?;
+    let hexs = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "cannot read key {}: {e}" / "鍵 {} を読めません: {e}", path.display()))?;
+    let bytes = hex::decode(hexs.trim()).map_err(|_| err_code!(Code::InvalidInput, "the key is not valid hex" / "鍵の形式が違います"))?;
+    let arr: [u8; 32] = bytes.try_into().map_err(|_| err_code!(Code::InvalidInput, "the key has the wrong length" / "鍵の長さが違います"))?;
     Ok(SigningKey::from_bytes(&arr))
 }
 
@@ -182,7 +183,7 @@ pub fn keygen(path: &Path) -> Result<(String, PathBuf)> {
 /// A trusted public key: hex, or a file holding hex.
 pub fn parse_pubkey(s: &str) -> Result<VerifyingKey> {
     let text = if Path::new(s).is_file() { std::fs::read_to_string(s)? } else { s.to_string() };
-    let b: [u8; 32] = hex::decode(text.trim()).map_err(|_| err_code!(Code::InvalidInput, "公開鍵 {s} の形式が違います"))?.try_into().map_err(|_| err_code!(Code::InvalidInput, "公開鍵 {s} の長さが違います"))?;
+    let b: [u8; 32] = hex::decode(text.trim()).map_err(|_| err_code!(Code::InvalidInput, "public key {s} is not valid hex" / "公開鍵 {s} の形式が違います"))?.try_into().map_err(|_| err_code!(Code::InvalidInput, "public key {s} has the wrong length" / "公開鍵 {s} の長さが違います"))?;
     Ok(VerifyingKey::from_bytes(&b)?)
 }
 
@@ -203,7 +204,7 @@ impl StateDir {
     fn check_hash(hash: &str) -> Result<()> {
         let h = hash.strip_prefix("sha256:").unwrap_or("");
         if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail_code!(Code::InvalidInput, "スナップショットのハッシュの形式が違います: {hash}");
+            bail_code!(Code::InvalidInput, "malformed snapshot hash: {hash}" / "スナップショットのハッシュの形式が違います: {hash}");
         }
         Ok(())
     }
@@ -219,11 +220,11 @@ impl StateDir {
     pub fn load_snapshot(&self, hash: &str) -> Result<Program> {
         Self::check_hash(hash)?;
         let p = self.snapshot_path(hash);
-        let bytes = std::fs::read(&p).map_err(|e| err_code!(Code::InvalidInput, "スナップショット {} を読めません: {e}", p.display()))?;
+        let bytes = std::fs::read(&p).map_err(|e| err_code!(Code::InvalidInput, "cannot read snapshot {}: {e}" / "スナップショット {} を読めません: {e}", p.display()))?;
         let prog: Program = serde_json::from_slice(&bytes).code(Code::InvalidInput)?;
         prog.check_version()?;
         if hash_json(&prog) != hash {
-            bail_code!(Code::InvalidInput, "スナップショットのハッシュが一致しません（改ざんの可能性）");
+            bail_code!(Code::InvalidInput, "snapshot hash mismatch (possible tampering)" / "スナップショットのハッシュが一致しません（改ざんの可能性）");
         }
         Ok(prog)
     }
@@ -314,24 +315,38 @@ fn check_signature(r: &Receipt, trust: &Trust) -> String {
 }
 
 pub fn replay(state: &StateDir, path: &Path, trust: &Trust) -> Result<(ReplayOut, serde_json::Value)> {
-    let r: Receipt = serde_json::from_slice(&std::fs::read(path).map_err(|e| anyhow!("{} を読めません: {e}", path.display()))?).code(Code::InvalidInput)?;
+    let r: Receipt = serde_json::from_slice(&std::fs::read(path).map_err(|e| tanyhow!("cannot read {}: {e}" / "{} を読めません: {e}", path.display()))?).code(Code::InvalidInput)?;
     if r.receipt_version > RECEIPT_VERSION {
-        return Err(coded(Code::UnsupportedVersion, format!("Receipt の形式は版 {} です（このエンジンは {} まで）", r.receipt_version, RECEIPT_VERSION)));
+        return Err(coded(Code::UnsupportedVersion, l!("receipt format version {} (this engine supports up to {})" / "Receipt の形式は版 {} です（このエンジンは {} まで）", r.receipt_version, RECEIPT_VERSION)));
     }
     let signature = check_signature(&r, trust);
     let reason = match signature.as_str() {
-        "invalid" => Some("署名が内容と一致しません".to_string()),
-        "untrusted" if !trust.keys.is_empty() => Some("信頼済みの公開鍵による署名ではありません".to_string()),
-        "unsigned" if trust.require_signed || !trust.keys.is_empty() => Some("署名がありません".to_string()),
+        "invalid" => Some(ls("the signature does not match the content", "署名が内容と一致しません").to_string()),
+        "untrusted" if !trust.keys.is_empty() => Some(ls("not signed by a trusted public key", "信頼済みの公開鍵による署名ではありません").to_string()),
+        "unsigned" if trust.require_signed || !trust.keys.is_empty() => Some(ls("not signed", "署名がありません").to_string()),
         _ => None,
     };
     let prog = state.load_snapshot(&r.snapshot_hash)?;
     let kb: Kb = resolve(&prog).code(Code::InvalidKb)?;
-    let mut s = Session::new(&kb, r.answers.clone(), Some(&r.query.valid_at), Some(r.external_fetches.clone()), r.query.budget.clone())?;
-    s.frozen_resolved = Some(r.resolved_holes.clone());
-    let result = execute(&s, &prog, r.query.op, r.query.target.as_ref(), &r.query.steps)?;
-    let result_match = hash_json(&result) == r.result_hash;
-    let proof_match = proof_hash(&result) == r.proof_tree_hash;
+    let run = || -> Result<(serde_json::Value, bool, bool)> {
+        let mut s = Session::new(&kb, r.answers.clone(), Some(&r.query.valid_at), Some(r.external_fetches.clone()), r.query.budget.clone())?;
+        s.frozen_resolved = Some(r.resolved_holes.clone());
+        let result = execute(&s, &prog, r.query.op, r.query.target.as_ref(), &r.query.steps)?;
+        let (rm, pm) = (hash_json(&result) == r.result_hash, proof_hash(&result) == r.proof_tree_hash);
+        Ok((result, rm, pm))
+    };
+    // the result holds human-facing text: a receipt issued in another language matches there
+    let mut first = run()?;
+    if !(first.1 && first.2) {
+        for l in lang::ALL.into_iter().filter(|l| *l != lang::get()) {
+            let (_, rm, pm) = lang::with(l, run)?;
+            if rm && pm {
+                (first.1, first.2) = (true, true);
+                break;
+            }
+        }
+    }
+    let (result, result_match, proof_match) = first;
     let out = ReplayOut {
         receipt_id: r.receipt_id.clone(),
         snapshot_ok: true,

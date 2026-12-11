@@ -4,6 +4,7 @@
 //! `max_retries` runs out, or it repeats itself. Values not found in the input become unconfirmed
 //! assumptions, and answers are applied only when the input states them literally.
 
+use crate::lang::ls;
 use crate::contract::{Code, CodeExt};
 use crate::ext::ExecPolicy;
 use crate::ir::*;
@@ -42,7 +43,7 @@ impl Llm {
     /// One chat completion. With a schema the reply is constrained to it where the backend can do that.
     pub fn complete(&self, messages: &[(String, String)], schema: Option<&J>) -> Result<String> {
         let msgs: Vec<J> = messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect();
-        let (backend, rest) = self.spec.split_once(':').ok_or_else(|| err_code!(Code::Usage, "--llm は ollama:モデル、openai:モデル、exec:コマンド のどれかで指定してください"))?;
+        let (backend, rest) = self.spec.split_once(':').ok_or_else(|| err_code!(Code::Usage, "--llm must be ollama:<model>, openai:<model> or exec:<command>" / "--llm は ollama:モデル、openai:モデル、exec:コマンド のどれかで指定してください"))?;
         match backend {
             "ollama" => {
                 let url = self.url.clone().unwrap_or_else(|| std::env::var("OLLAMA_HOST").map(|h| if h.starts_with("http") { h } else { format!("http://{h}") }).unwrap_or_else(|_| "http://127.0.0.1:11434".into()));
@@ -51,7 +52,7 @@ impl Llm {
                     body["format"] = s.clone();
                 }
                 let r = self.post(&format!("{}/api/chat", url.trim_end_matches('/')), &body, None)?;
-                r.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "LLM の応答に message.content がありません"))
+                r.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "the LLM response has no message.content" / "LLM の応答に message.content がありません"))
             }
             "openai" => {
                 let url = self.url.clone().unwrap_or_else(|| "https://api.openai.com/v1".into());
@@ -61,14 +62,14 @@ impl Llm {
                     body["response_format"] = json!({ "type": "json_schema", "json_schema": { "name": "daigo_translation", "schema": s } });
                 }
                 let r = self.post(&format!("{}/chat/completions", url.trim_end_matches('/')), &body, key.as_deref())?;
-                r.pointer("/choices/0/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "LLM の応答に choices[0].message.content がありません"))
+                r.pointer("/choices/0/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| err_code!(Code::LlmError, "the LLM response has no choices[0].message.content" / "LLM の応答に choices[0].message.content がありません"))
             }
             "exec" => {
                 let input = serde_json::to_vec(&json!({ "messages": msgs, "schema": schema }))?;
                 let out = self.exec.run("LLM", rest, &input, &[])?;
                 Ok(String::from_utf8_lossy(&out).into_owned())
             }
-            other => bail_code!(Code::Usage, "LLM の種類 {other} は使えません（ollama / openai / exec）"),
+            other => bail_code!(Code::Usage, "unknown LLM kind {other} (ollama / openai / exec)" / "LLM の種類 {other} は使えません（ollama / openai / exec）"),
         }
     }
 
@@ -80,8 +81,8 @@ impl Llm {
         }
         match req.send_string(&body.to_string()) {
             Ok(r) => Ok(serde_json::from_str(&r.into_string()?)?),
-            Err(ureq::Error::Status(code, r)) => bail_code!(Code::LlmError, "LLM が HTTP {code} を返しました: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
-            Err(e) => bail_code!(Code::LlmError, "LLM（{url}）に接続できません: {e}"),
+            Err(ureq::Error::Status(code, r)) => bail_code!(Code::LlmError, "the LLM returned HTTP {code}: {}" / "LLM が HTTP {code} を返しました: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
+            Err(e) => bail_code!(Code::LlmError, "cannot connect to the LLM ({url}): {e}" / "LLM（{url}）に接続できません: {e}"),
         }
     }
 }
@@ -191,7 +192,7 @@ fn ty_text(t: &TypeKind) -> String {
         TypeKind::Bool => "bool".into(),
         TypeKind::Str => "str".into(),
         TypeKind::Id => "id".into(),
-        TypeKind::Date => "date（YYYY-MM-DD）".into(),
+        TypeKind::Date => ls("date (YYYY-MM-DD)", "date（YYYY-MM-DD）").into(),
         TypeKind::Int { min, max } | TypeKind::Money { min, max } => match (min, max) {
             (None, None) => "int".into(),
             _ => format!("int({}..{})", min.map(|x| x.to_string()).unwrap_or_default(), max.map(|x| x.to_string()).unwrap_or_default()),
@@ -266,7 +267,18 @@ fn schema(v: &Vocab) -> J {
 
 fn system_prompt(v: &Vocab) -> String {
     let mut s = String::from(
-        "あなたは翻訳器です。利用者の文章を、下の語彙だけを使った JSON に翻訳します。判断や推論はしません（判断はカーネルがします）。\n\
+        ls("You are a translator. Translate the user's text into JSON that uses only the vocabulary below. Do not judge or reason (the kernel does that).\n\
+\n\
+JSON to output:\n\
+- kind: normally \"query\". If the question cannot be expressed in the vocabulary or is outside the knowledge base, use \"unanswerable\" and give the reason in reason. Do not answer a different question instead.\n\
+- op: infer (does it hold) / abduce (does it hold, and what information is missing to decide) / diagnose (contradictions, or why it does not hold) / verify_plan (may this sequence of actions run) / plan (a sequence of actions that reaches the goal). If unsure, abduce.\n\
+- goal: {\"pred\": predicate, \"args\": [...]}. Use {\"var\": \"X\"} for an unknown argument. null for verify_plan without a goal.\n\
+- facts: only facts stated in the text. {\"pred\", \"args\", \"quote\"}. quote copies the supporting part of the input word for word.\n\
+- answers: only when the text clearly answers a question (hole). {\"hole\", \"value\", \"quote\"}. Leave it out otherwise.\n\
+- steps: the actions to check with verify_plan. {\"action\", \"args\"}. [] for other ops.\n\
+- Do not fill in values by guessing. Leave out what cannot be determined.\n\
+\n\
+Vocabulary:\n", "あなたは翻訳器です。利用者の文章を、下の語彙だけを使った JSON に翻訳します。判断や推論はしません（判断はカーネルがします）。\n\
 \n\
 出力する JSON:\n\
 - kind: ふつうは \"query\"。語彙で表せない質問や、知識ベースの範囲外の質問なら \"unanswerable\" にして、reason に理由を書く。別のものに言い換えて答えようとしない。\n\
@@ -277,26 +289,26 @@ fn system_prompt(v: &Vocab) -> String {
 - steps: verify_plan で検証する行動の列。{\"action\", \"args\"}。ほかの op では []。\n\
 - 推測で値を補わない。値を決められないものは入れない。\n\
 \n\
-語彙:\n",
+語彙:\n"),
     );
-    s.push_str("事実の述語（facts に使う）:\n");
+    s.push_str(ls("Fact predicates (for facts):\n", "事実の述語（facts に使う）:\n"));
     for p in &v.inputs {
         s.push_str(&pred_line(p));
     }
-    s.push_str("ゴールの述語:\n");
+    s.push_str(ls("Goal predicates:\n", "ゴールの述語:\n"));
     for p in &v.goals {
         s.push_str(&pred_line(p));
     }
     if !v.holes.is_empty() {
-        s.push_str("質問（hole、answers に使う）:\n");
+        s.push_str(ls("Questions (holes, for answers):\n", "質問（hole、answers に使う）:\n"));
         for (n, t, ask) in &v.holes {
-            s.push_str(&format!("  {n}: {}{}\n", ty_text(t), ask.as_ref().map(|a| format!("  「{a}」")).unwrap_or_default()));
+            s.push_str(&format!("  {n}: {}{}\n", ty_text(t), ask.as_ref().map(|a| l!("  \"{a}\"" / "  「{a}」")).unwrap_or_default()));
         }
     }
     if !v.actions.is_empty() {
-        s.push_str("行動（steps に使う）:\n");
+        s.push_str(ls("Actions (for steps):\n", "行動（steps に使う）:\n"));
         for (n, ps, cost) in &v.actions {
-            s.push_str(&format!("  {n}({})  コスト {cost}\n", ps.iter().map(|(p, t)| format!("{p}{}", t.as_ref().map(|t| format!(": {}", ty_text(t))).unwrap_or_default())).collect::<Vec<_>>().join(", ")));
+            s.push_str(&l!("  {n}({})  cost {cost}\n" / "  {n}({})  コスト {cost}\n", ps.iter().map(|(p, t)| format!("{p}{}", t.as_ref().map(|t| format!(": {}", ty_text(t))).unwrap_or_default())).collect::<Vec<_>>().join(", ")));
         }
     }
     s
@@ -305,7 +317,7 @@ fn system_prompt(v: &Vocab) -> String {
 fn pred_line(p: &PredV) -> String {
     let params = p.params.iter().map(|(n, t)| format!("{n}{}", t.as_ref().map(|t| format!(": {}", ty_text(t))).unwrap_or_default())).collect::<Vec<_>>().join(", ");
     let known: Vec<String> = p.params.iter().zip(&p.known).filter(|(_, k)| !k.is_empty()).map(|((n, _), k)| format!("{n} = {}", k.join(", "))).collect();
-    format!("  {}({params}){}\n", p.name, if known.is_empty() { String::new() } else { format!("  既知の値: {}", known.join("; ")) })
+    format!("  {}({params}){}\n", p.name, if known.is_empty() { String::new() } else { l!("  known values: {}" / "  既知の値: {}", known.join("; ")) })
 }
 
 // ------------------------------------------------------------------ checking a draft
@@ -422,14 +434,14 @@ fn grounded(v: &Value, text: &str, nums: &BTreeSet<i64>) -> bool {
 fn to_value(j: &J, ty: Option<&TypeKind>) -> Result<Value> {
     let v = match (j, ty) {
         (J::Bool(b), _) => Value::Bool(*b),
-        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| err_code!(Code::InvalidInput, "{n} は整数ではありません"))?),
+        (J::Number(n), _) => Value::Int(n.as_i64().ok_or_else(|| err_code!(Code::InvalidInput, "{n} is not an integer" / "{n} は整数ではありません"))?),
         (J::String(s), Some(TypeKind::Date)) => {
             crate::util::parse_date(s)?;
             Value::Date(s.clone())
         }
-        (J::String(s), Some(TypeKind::Int { .. } | TypeKind::Money { .. })) => Value::Int(s.replace([',', '_'], "").parse().map_err(|_| err_code!(Code::InvalidInput, "\"{s}\" は整数ではありません"))?),
+        (J::String(s), Some(TypeKind::Int { .. } | TypeKind::Money { .. })) => Value::Int(s.replace([',', '_'], "").parse().map_err(|_| err_code!(Code::InvalidInput, "\"{s}\" is not an integer" / "\"{s}\" は整数ではありません"))?),
         (J::String(s), _) => Value::Str(s.clone()),
-        (other, _) => bail_code!(Code::InvalidInput, "{other} は値として使えません"),
+        (other, _) => bail_code!(Code::InvalidInput, "{other} cannot be used as a value" / "{other} は値として使えません"),
     };
     if let Some(t) = ty {
         check_value(t, &v)?;
@@ -455,13 +467,13 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
     let nums = numbers(&text);
     let op = draft.get("op").and_then(|o| o.as_str()).unwrap_or("");
     if !OPS.contains(&op) {
-        err(&mut errs, "op".into(), format!("op \"{op}\" は使えません"), OPS.iter().map(|s| s.to_string()).collect());
+        err(&mut errs, "op".into(), l!("op \"{op}\" is not allowed" / "op \"{op}\" は使えません"), OPS.iter().map(|s| s.to_string()).collect());
     }
     // args of one atom against a signature
     let args_of = |errs: &mut Vec<TErr>, at: &str, j: &J, types: &[Option<TypeKind>], vars: bool| -> Option<Vec<Term>> {
         let a = j.as_array()?;
         if a.len() != types.len() {
-            errs.push(TErr { at: at.into(), message: format!("引数は {} 個です（{} 個あります）", types.len(), a.len()), candidates: vec![] });
+            errs.push(TErr { at: at.into(), message: l!("expected {} argument(s) ({} given)" / "引数は {} 個です（{} 個あります）", types.len(), a.len()), candidates: vec![] });
             return None;
         }
         let mut out = vec![];
@@ -483,7 +495,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         for (i, t) in args.iter().enumerate() {
             if let Term::Const { value: Value::Str(x) } = t {
                 if !grounded(&Value::Str(x.clone()), &text, &nums) && !v.consts.contains(x) {
-                    errs.push(TErr { at: format!("{at}.args[{i}]"), message: format!("\"{x}\" は入力にも知識ベースにもない値です。わからない値は {{\"var\": \"X\"}} にしてください"), candidates: vec![] });
+                    errs.push(TErr { at: format!("{at}.args[{i}]"), message: l!("\"{x}\" is neither in the input nor in the knowledge base. Use {{\"var\": \"X\"}} for unknown values" / "\"{x}\" は入力にも知識ベースにもない値です。わからない値は {{\"var\": \"X\"}} にしてください"), candidates: vec![] });
                 }
             }
         }
@@ -493,13 +505,13 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
     match draft.get("goal") {
         Some(J::Null) | None => {
             if matches!(op, "infer" | "abduce" | "plan") {
-                err(&mut errs, "goal".into(), format!("{op} にはゴールが必要です"), vec![]);
+                err(&mut errs, "goal".into(), l!("{op} needs a goal" / "{op} にはゴールが必要です"), vec![]);
             }
         }
         Some(g) => {
             let name = g.get("pred").and_then(|p| p.as_str()).unwrap_or("");
             match find(&v.goals, name) {
-                None => err(&mut errs, "goal.pred".into(), format!("ゴールの述語 {name} はありません"), nearest(name, v.goals.iter().map(|p| &p.name))),
+                None => err(&mut errs, "goal.pred".into(), l!("there is no goal predicate {name}" / "ゴールの述語 {name} はありません"), nearest(name, v.goals.iter().map(|p| &p.name))),
                 Some(i) => {
                     let types: Vec<Option<TypeKind>> = v.goals[i].params.iter().map(|p| p.1.clone()).collect();
                     if let Some(args) = args_of(&mut errs, "goal", g.get("args").unwrap_or(&J::Null), &types, true) {
@@ -518,7 +530,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         let at = format!("facts[{k}]");
         let name = f.get("pred").and_then(|p| p.as_str()).unwrap_or("");
         let Some(i) = find(&v.inputs, name) else {
-            let msg = if v.goals.iter().any(|g| g.name == name) { format!("{name} はルールで導かれる述語なので、事実としては書けません") } else { format!("事実の述語 {name} はありません") };
+            let msg = if v.goals.iter().any(|g| g.name == name) { l!("{name} is derived by rules and cannot be stated as a fact" / "{name} はルールで導かれる述語なので、事実としては書けません") } else { l!("there is no fact predicate {name}" / "事実の述語 {name} はありません") };
             err(&mut errs, format!("{at}.pred"), msg, nearest(name, v.inputs.iter().map(|p| &p.name)));
             continue;
         };
@@ -530,13 +542,13 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
             continue;
         }
         if v.known_facts.contains(&t) {
-            facts.push(FactOut { atom: t, kind: "known".into(), quote: String::new(), reason: Some("知識ベースにすでにあります".into()) });
+            facts.push(FactOut { atom: t, kind: "known".into(), quote: String::new(), reason: Some(ls("already in the knowledge base", "知識ベースにすでにあります").into()) });
             continue;
         }
         // stating the goal itself as input would answer the question by assertion
         if let Some(g) = &goal {
             if g.pred == atom.pred && g.args.iter().zip(&atom.args).all(|(a, b)| matches!(a, Term::Var { .. }) || a == b) {
-                err(&mut errs, format!("{at}"), "質問しているゴールそのものを事実として書いています。入力に事実として書かれていなければ facts から外してください".into(), vec![]);
+                err(&mut errs, format!("{at}"), ls("this states the goal being asked as a fact. Remove it from facts unless the input states it as a fact", "質問しているゴールそのものを事実として書いています。入力に事実として書かれていなければ facts から外してください").into(), vec![]);
                 continue;
             }
         }
@@ -547,7 +559,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
             if let Term::Const { value: Value::Str(x) } = t {
                 if !known[j].is_empty() && !known[j].contains(x) {
                     if let Some(o) = known.iter().position(|k| k.contains(x)) {
-                        err(&mut errs, format!("{at}.args[{j}]"), format!("\"{x}\" は {} の値です。{} の位置に置いていませんか", v.inputs[i].params[o].0, v.inputs[i].params[j].0), known[j].clone());
+                        err(&mut errs, format!("{at}.args[{j}]"), l!("\"{x}\" is a value of {}. Is it in the position of {}?" / "\"{x}\" は {} の値です。{} の位置に置いていませんか", v.inputs[i].params[o].0, v.inputs[i].params[j].0), known[j].clone());
                         misplaced = true;
                     }
                 }
@@ -572,7 +584,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
             module.items.push(Item::Fact(Fact { atom, authority: None, meta: Meta { src, ..Default::default() } }));
             facts.push(FactOut { atom: t, kind: "fact".into(), quote, reason: None });
         } else {
-            let reason = if quote_ok { format!("「{quote}」から推定（入力にない値: {}）", missing.join(", ")) } else { "根拠の引用が入力にありません".to_string() };
+            let reason = if quote_ok { l!("inferred from \"{quote}\" (values not in the input: {})" / "「{quote}」から推定（入力にない値: {}）", missing.join(", ")) } else { ls("the quoted evidence is not in the input", "根拠の引用が入力にありません").to_string() };
             module.items.push(Item::Assume(Assume { id: Some(format!("in{}", facts.len() + 1)), atom, confirmed: false, by: format!("llm:{llm_id}"), reason: Some(reason.clone()), meta: Meta { src, ..Default::default() } }));
             facts.push(FactOut { atom: t, kind: "assume".into(), quote, reason: Some(reason) });
         }
@@ -583,7 +595,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         let at = format!("answers[{k}]");
         let name = a.get("hole").and_then(|h| h.as_str()).unwrap_or("").trim_start_matches('?').to_string();
         let Some((hn, ty, _)) = v.holes.iter().find(|(n, _, _)| *n == name || n.rsplit('.').next() == Some(&name)) else {
-            err(&mut errs, format!("{at}.hole"), format!("hole ?{name} はありません"), nearest(&name, v.holes.iter().map(|h| &h.0)));
+            err(&mut errs, format!("{at}.hole"), l!("there is no hole ?{name}" / "hole ?{name} はありません"), nearest(&name, v.holes.iter().map(|h| &h.0)));
             continue;
         };
         let value = match to_value(a.get("value").unwrap_or(&J::Null), Some(ty)) {
@@ -596,11 +608,11 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         let quote = a.get("quote").and_then(|q| q.as_str()).unwrap_or("").to_string();
         let quote_ok = !quote.trim().is_empty() && text.contains(&norm(&quote));
         let why = if !quote_ok {
-            Some("根拠の引用が入力にありません".to_string())
+            Some(ls("the quoted evidence is not in the input", "根拠の引用が入力にありません").to_string())
         } else if matches!(value, Value::Bool(_)) {
-            Some("真偽の答えは文章からの推定になるため、確認が必要です".to_string())
+            Some(ls("a true/false answer inferred from text needs confirmation", "真偽の答えは文章からの推定になるため、確認が必要です").to_string())
         } else if !grounded(&value, &text, &nums) {
-            Some(format!("値 {} が入力にありません", value_text(&value)))
+            Some(l!("value {} is not in the input" / "値 {} が入力にありません", value_text(&value)))
         } else {
             None
         };
@@ -623,7 +635,7 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         let at = format!("steps[{k}]");
         let name = s.get("action").and_then(|a| a.as_str()).unwrap_or("");
         let Some((an, ps, _)) = v.actions.iter().find(|(n, _, _)| n == name) else {
-            err(&mut errs, format!("{at}.action"), format!("行動 {name} はありません"), nearest(name, v.actions.iter().map(|a| &a.0)));
+            err(&mut errs, format!("{at}.action"), l!("there is no action {name}" / "行動 {name} はありません"), nearest(name, v.actions.iter().map(|a| &a.0)));
             continue;
         };
         let types: Vec<Option<TypeKind>> = ps.iter().map(|p| p.1.clone()).collect();
@@ -633,10 +645,10 @@ fn check(prog: &Program, v: &Vocab, draft: &J, input: &str, llm_id: &str) -> std
         }
     }
     if op == "verify_plan" && steps.is_empty() && errs.is_empty() {
-        err(&mut errs, "steps".into(), "verify_plan には行動の列が必要です".into(), v.actions.iter().map(|a| a.0.clone()).take(5).collect());
+        err(&mut errs, "steps".into(), ls("verify_plan needs a sequence of actions", "verify_plan には行動の列が必要です").into(), v.actions.iter().map(|a| a.0.clone()).take(5).collect());
     }
     if op != "verify_plan" && !arr(draft, "steps").is_empty() {
-        err(&mut errs, "steps".into(), format!("steps は verify_plan のときだけ書きます（op は {op}）。行動の列を検証したいなら op を verify_plan に、そうでなければ steps を [] にしてください"), vec![]);
+        err(&mut errs, "steps".into(), l!("steps are only for verify_plan (op is {op}). To check a sequence of actions set op to verify_plan; otherwise set steps to []" / "steps は verify_plan のときだけ書きます（op は {op}）。行動の列を検証したいなら op を verify_plan に、そうでなければ steps を [] にしてください"), vec![]);
     }
     if !errs.is_empty() {
         return Err(errs);
@@ -718,11 +730,11 @@ pub struct Translated {
 }
 
 fn feedback(errs: &[TErr]) -> String {
-    let mut s = String::from("出力に誤りがあります。次の点を直して、JSON 全体をもう一度出力してください。\n");
+    let mut s = String::from(ls("The output has errors. Fix the following and output the whole JSON again.\n", "出力に誤りがあります。次の点を直して、JSON 全体をもう一度出力してください。\n"));
     for e in errs {
         s.push_str(&format!("- {}: {}", e.at, e.message));
         if !e.candidates.is_empty() {
-            s.push_str(&format!("（候補: {}）", e.candidates.join(", ")));
+            s.push_str(&l!(" (candidates: {})" / "（候補: {}）", e.candidates.join(", ")));
         }
         s.push('\n');
     }
@@ -733,15 +745,15 @@ fn feedback(errs: &[TErr]) -> String {
 /// Each one must pass the same checks as a real translation, so examples cannot drift from the knowledge base.
 pub fn load_examples(prog: &Program, kb: &Kb, path: &std::path::Path) -> Result<Vec<(String, J)>> {
     let v = vocab(prog, kb);
-    let text = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| err_code!(Code::InvalidInput, "cannot read {}: {e}" / "{} を読めません: {e}", path.display()))?;
     let mut out = vec![];
     for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
         let j: J = serde_json::from_str(line).map_err(|e| err_code!(Code::InvalidInput, "{}:{}: {e}", path.display(), i + 1))?;
-        let input = j.get("input").and_then(|x| x.as_str()).ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: input がありません", path.display(), i + 1))?.to_string();
-        let output = j.get("output").cloned().ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: output がありません", path.display(), i + 1))?;
+        let input = j.get("input").and_then(|x| x.as_str()).ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: missing input" / "{}:{}: input がありません", path.display(), i + 1))?.to_string();
+        let output = j.get("output").cloned().ok_or_else(|| err_code!(Code::InvalidInput, "{}:{}: missing output" / "{}:{}: output がありません", path.display(), i + 1))?;
         if output.get("kind").and_then(|k| k.as_str()) != Some("unanswerable") {
             if let Err(errs) = check(prog, &v, &output, &input, "example") {
-                bail_code!(Code::InvalidInput, "{}:{}: 例が知識ベースと合いません: {}", path.display(), i + 1, errs.iter().map(|e| format!("{} {}", e.at, e.message)).collect::<Vec<_>>().join("; "));
+                bail_code!(Code::InvalidInput, "{}:{}: the example does not match the knowledge base: {}" / "{}:{}: 例が知識ベースと合いません: {}", path.display(), i + 1, errs.iter().map(|e| format!("{} {}", e.at, e.message)).collect::<Vec<_>>().join("; "));
             }
         }
         out.push((input, output));
@@ -766,7 +778,7 @@ pub fn translate(prog: &Program, kb: &Kb, llm: &Llm, input: &str, max_retries: u
         let draft: J = match serde_json::from_str(raw.trim()) {
             Ok(j) => j,
             Err(e) => {
-                let errs = vec![TErr { at: "$".into(), message: format!("JSON として読めません: {e}"), candidates: vec![] }];
+                let errs = vec![TErr { at: "$".into(), message: l!("not valid JSON: {e}" / "JSON として読めません: {e}"), candidates: vec![] }];
                 msgs.push(("assistant".into(), raw.clone()));
                 msgs.push(("user".into(), feedback(&errs)));
                 out.attempts.push(Attempt { n, output: J::String(raw), errors: errs });
@@ -775,14 +787,14 @@ pub fn translate(prog: &Program, kb: &Kb, llm: &Llm, input: &str, max_retries: u
         };
         if outputs.contains(&draft) {
             out.attempts.push(Attempt { n, output: draft, errors: vec![] });
-            out.reason = Some("LLM が前と同じ出力を返したため、差し戻しを打ち切りました".into());
+            out.reason = Some(ls("the LLM returned the same output again; stopped retrying", "LLM が前と同じ出力を返したため、差し戻しを打ち切りました").into());
             return Ok(Translated { out, module: None, op: None, goal: None, steps: vec![], answers: vec![] });
         }
         outputs.push(draft.clone());
         // out of scope: return at once, never send back
         if draft.get("kind").and_then(|k| k.as_str()) == Some("unanswerable") {
             out.status = "unanswerable".into();
-            out.reason = Some(draft.get("reason").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).unwrap_or("知識ベースの範囲外です").to_string());
+            out.reason = Some(draft.get("reason").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).unwrap_or(ls("outside the knowledge base", "知識ベースの範囲外です")).to_string());
             out.attempts.push(Attempt { n, output: draft, errors: vec![] });
             return Ok(Translated { out, module: None, op: None, goal: None, steps: vec![], answers: vec![] });
         }
@@ -807,14 +819,15 @@ pub fn translate(prog: &Program, kb: &Kb, llm: &Llm, input: &str, max_retries: u
             }
         }
     }
-    out.reason = Some(format!("{} 回差し戻しても正しい翻訳になりませんでした", max_retries));
+    out.reason = Some(l!("translation still invalid after {} retry(ies)" / "{} 回差し戻しても正しい翻訳になりませんでした", max_retries));
     Ok(Translated { out, module: None, op: None, goal: None, steps: vec![], answers: vec![] })
 }
 
 /// Optional wording layer: the LLM summarizes the kernel's report; any name or number it uses
-/// that the report does not contain makes the summary rejected.
+/// that the report does not contain makes the summary rejected (in English, names are tokens with
+/// a digit, `_`, `?` or `.`).
 pub fn explain(llm: &Llm, report: &str) -> Result<Explanation> {
-    let sys = "次の判定結果を、利用者向けに 3 文以内の日本語で要約してください。結果に書かれていることだけを使い、新しい事実・数値・名前を加えないでください。";
+    let sys = ls("Summarize the following result for the user in at most three sentences in English. Use only what the result says; do not add new facts, numbers or names.", "次の判定結果を、利用者向けに 3 文以内の日本語で要約してください。結果に書かれていることだけを使い、新しい事実・数値・名前を加えないでください。");
     let text = llm.complete(&[("system".into(), sys.into()), ("user".into(), report.into())], None).code(Code::LlmError)?.trim().to_string();
     let rep = norm(report);
     let mut unsupported = vec![];
@@ -824,7 +837,9 @@ pub fn explain(llm: &Llm, report: &str) -> Result<Explanation> {
             cur.push(c);
         } else if !cur.is_empty() {
             let t = cur.trim_matches(|c: char| c == '.' || c == '-').to_string();
-            if !t.is_empty() && t.chars().any(|c| c.is_ascii_alphanumeric()) && !rep.contains(&t) && !unsupported.contains(&t) {
+            // in English, ordinary words are not names: check only tokens with a digit or _ ? . inside
+            let named = crate::lang::is_ja() || t.chars().any(|c| c.is_ascii_digit() || matches!(c, '_' | '?' | '.'));
+            if named && t.chars().any(|c| c.is_ascii_alphanumeric()) && !rep.contains(&t) && !unsupported.contains(&t) {
                 unsupported.push(t);
             }
             cur.clear();
