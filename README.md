@@ -2,6 +2,9 @@ English | [日本語](README.ja.md)
 
 # DaigoEngine
 
+[![CI](https://github.com/tomohir0m/daigo-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/tomohir0m/daigo-engine/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A deterministic reasoning kernel written in Rust, designed to sit between an LLM (or application layer) and live data.
 
 The name comes from the 1980s Fifth Generation Computer Systems project (*daigo* = fifth): instead of letting a statistical model guess through policies and exceptions, the kernel handles deduction, abduction, conflict diagnosis, and planning deterministically, and returns proof trees for every answer.
@@ -61,6 +64,16 @@ sh scripts/test.sh      # unit + e2e tests (forwards cargo flags, e.g. --no-defa
 ```
 
 `clingo` and `z3` are resolved from `PATH`. Override with `DAIGO_CLINGO` and `DAIGO_Z3` if needed.
+
+### Docker
+
+The container image bundles `daigo`, `clingo`, `z3`, and the reference packs so you can run it without installing solvers locally:
+
+```sh
+docker build -t daigo-engine .
+docker run --rm daigo-engine abduce 'allow("req4")' packs/iam_guard/kb --valid-at 2026-05-01
+docker run --rm -v "$PWD:/data" daigo-engine audit /data/kb
+```
 
 ## Usage
 

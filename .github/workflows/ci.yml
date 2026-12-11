@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (full & no-default-features)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install solvers and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gringo z3 python3-jsonschema
+
+      - name: Run full test suite (13 unit + 158 e2e)
+        run: sh scripts/test.sh
+
+      - name: Run core-only test suite (--no-default-features)
+        run: sh scripts/test.sh --no-default-features
+
+  docker:
+    name: Docker build & smoke test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t daigo-engine .
+
+      - name: Smoke test container
+        run: |
+          docker run --rm daigo-engine infer 'deny("req1")' packs/iam_guard/kb --valid-at 2026-05-01 --json > /dev/null
+          docker run --rm daigo-engine abduce 'allow("req4")' packs/iam_guard/kb --valid-at 2026-05-01 --json > /dev/null
+          docker run --rm daigo-engine verify-plan packs/iam_guard/kb --valid-at 2026-05-01 --step 'enable_mfa("bob")' --step 'grant_role("bob", "admin")' --verdict --json > /dev/null

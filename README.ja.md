@@ -2,6 +2,9 @@
 
 # DaigoEngine
 
+[![CI](https://github.com/tomohir0m/daigo-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/tomohir0m/daigo-engine/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 LLM（自然言語の翻訳）と現実のデータのあいだに置く、決定論的な推論カーネルです。
 
 - IR とテキスト構文: JSON の IR（Daigo IR）とテキスト構文（`.daigo`、`when ... unless ...`）。互いに変換できます。
@@ -56,6 +59,16 @@ sh scripts/test.sh      # 単体テストとエンドツーエンドテスト（
 ```
 
 clingo と z3 は PATH から探します。別の場所にあるときは、`DAIGO_CLINGO` と `DAIGO_Z3` で指定してください。
+
+### Docker
+
+`daigo`・`clingo`・`z3` と検証パックをまとめたコンテナイメージです。ローカルにソルバを入れずに試せます。
+
+```sh
+docker build -t daigo-engine .
+docker run --rm daigo-engine abduce 'allow("req4")' packs/iam_guard/kb --valid-at 2026-05-01
+docker run --rm -v "$PWD:/data" daigo-engine audit /data/kb
+```
 
 ## 使い方
 

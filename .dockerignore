@@ -1,0 +1,13 @@
+.git/
+.github/
+.old/
+.secrets/
+.wsl/
+.daigo/
+target/
+__pycache__/
+*.db
+*.hex
+*.pub
+*.pyc
+*.qlf
