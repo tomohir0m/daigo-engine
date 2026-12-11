@@ -5,6 +5,7 @@ mod diagnose;
 mod diff;
 mod engine;
 mod ext;
+mod gateway;
 mod ir;
 mod kb;
 mod mcp;
@@ -119,6 +120,36 @@ enum Cmd {
         /// 行動列の長さの上限（既定 6）
         #[arg(long)]
         max_steps: Option<u64>,
+        #[command(flatten)]
+        c: Common,
+    },
+    /// 自然言語の質問を LLM で IR に翻訳し、カーネルで確かめてから実行する（L3）
+    Ask {
+        /// 質問や依頼の文章（- なら標準入力から読む）
+        text: String,
+        /// LLM: ollama:モデル / openai:モデル / exec:コマンド（既定は環境変数 DAIGO_LLM）
+        #[arg(long)]
+        llm: Option<String>,
+        /// LLM の URL（ollama の既定は http://127.0.0.1:11434）
+        #[arg(long)]
+        llm_url: Option<String>,
+        #[arg(long, default_value_t = 120_000)]
+        llm_timeout_ms: u64,
+        /// 翻訳の誤りを LLM に差し戻す最大回数
+        #[arg(long, default_value_t = 3)]
+        max_retries: usize,
+        /// 翻訳と検証だけをして、実行しない
+        #[arg(long)]
+        translate_only: bool,
+        /// 結果を LLM で要約する（判定結果にない名前や数を使った要約は採用しない）
+        #[arg(long)]
+        explain: bool,
+        /// 翻訳したモジュールを .daigo として保存する
+        #[arg(long)]
+        save_input: Option<PathBuf>,
+        /// 翻訳の例（1 行に 1 つ {"input", "output"}）。読み込むときにカーネルで検査する
+        #[arg(long)]
+        examples: Option<PathBuf>,
         #[command(flatten)]
         c: Common,
     },
@@ -362,6 +393,68 @@ fn run_query(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of:
     Ok((result, rcpt))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_ask(c: &Common, llm: &gateway::Llm, text: &str, max_retries: usize, translate_only: bool, explain: bool, save: Option<&std::path::Path>, examples: Option<&std::path::Path>) -> Result<()> {
+    if text.is_empty() {
+        bail!("文章が空です");
+    }
+    let (prog, known) = program_for(c)?;
+    let kb = kb::resolve(&prog)?;
+    let examples = match examples {
+        Some(p) => gateway::load_examples(&prog, &kb, p)?,
+        None => vec![],
+    };
+    let mut tr = gateway::translate(&prog, &kb, llm, text, max_retries, &examples)?;
+    if let (Some(m), Some(p)) = (&tr.module, save) {
+        std::fs::write(p, syntax::module_text(m)).map_err(|e| anyhow!("{} に書けません: {e}", p.display()))?;
+    }
+    let mut kernel_text = String::new();
+    let mut rcpt = None;
+    if let (Some(m), Some(op), false) = (tr.module.clone(), tr.op, translate_only) {
+        let mut p2 = prog.clone();
+        p2.modules.retain(|x| x.name != gateway::INPUT_MODULE);
+        p2.modules.push(m);
+        let mut c2 = c.clone();
+        c2.answers.extend(gateway::answer_args(&tr.answers));
+        let goal = tr.goal.as_ref().map(syntax::atom_text);
+        let (result, r) = run_query(&c2, op, goal.as_deref(), &tr.steps, &AsOf::default(), &Budget::default(), Some((p2, known)))?;
+        kernel_text = report_text(op, &result);
+        tr.out.result = Some(result);
+        if let Some((r, p)) = r {
+            tr.out.receipt_id = Some(r.receipt_id.clone());
+            rcpt = Some(p);
+        }
+        if explain {
+            tr.out.explanation = Some(gateway::explain(llm, &kernel_text)?);
+        }
+    }
+    if c.json {
+        let mut j = serde_json::json!({ "op": "ask", "result": tr.out });
+        if let Some(p) = &rcpt {
+            j["receipt_path"] = serde_json::json!(p.display().to_string());
+        }
+        println!("{}", serde_json::to_string_pretty(&j)?);
+    } else {
+        print!("{}", report::ask(&serde_json::to_value(&tr.out)?));
+        if !kernel_text.is_empty() {
+            println!();
+            print!("{kernel_text}");
+        }
+        if let Some(e) = &tr.out.explanation {
+            println!();
+            if e.accepted {
+                println!("要約（{} による。判定は上のとおり）: {}", e.by, e.text);
+            } else {
+                println!("要約は判定結果にない語（{}）を含むため採用しませんでした", e.unsupported.join(", "));
+            }
+        }
+        if let (Some(p), Some(id)) = (&rcpt, &tr.out.receipt_id) {
+            println!("証跡: {}（{id}）", p.display());
+        }
+    }
+    Ok(())
+}
+
 fn report_text(op: QueryOp, result: &serde_json::Value) -> String {
     match op {
         QueryOp::Infer => report::infer(result),
@@ -425,6 +518,23 @@ fn real_main() -> Result<i32> {
         }
         Cmd::Plan { goal, max_steps, c } => run_op(&c, QueryOp::Plan, Some(&goal), &[], &AsOf::default(), &Budget { max_steps, ..Default::default() }, None)?,
         Cmd::Serve { mcp: _, c } => mcp::serve(&c)?,
+        Cmd::Ask { text, llm, llm_url, llm_timeout_ms, max_retries, translate_only, explain, save_input, examples, c } => {
+            let text = if text == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                s
+            } else {
+                text
+            };
+            let spec = llm.or_else(|| std::env::var("DAIGO_LLM").ok()).ok_or_else(|| anyhow!("--llm か環境変数 DAIGO_LLM で LLM を指定してください（例: ollama:qwen2.5:3b）"))?;
+            let llm = gateway::Llm {
+                spec,
+                url: llm_url,
+                timeout: std::time::Duration::from_millis(llm_timeout_ms),
+                exec: ext::ExecPolicy { allow: c.allow_exec, timeout_ms: llm_timeout_ms, ..Default::default() },
+            };
+            run_ask(&c, &llm, text.trim(), max_retries, translate_only, explain, save_input.as_deref(), examples.as_deref())?
+        }
         Cmd::Diff { old, new, goal, old_known_at, new_known_at, old_valid_at, new_valid_at, fail_on_change, c } => {
             let (po, ko) = side_program(&c, &old, old_known_at.as_deref().or(c.known_at.as_deref()))?;
             let (pn, kn) = side_program(&c, &new, new_known_at.as_deref().or(c.known_at.as_deref()))?;

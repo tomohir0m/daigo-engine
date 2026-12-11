@@ -463,3 +463,51 @@ pub fn plan(r: &J) -> String {
     }
     o
 }
+
+pub fn ask(r: &J) -> String {
+    let mut o = String::new();
+    let tries = arr(r, "attempts");
+    o.push_str(&format!("翻訳（{}、{} 回目で{}）\n", s(r, "llm"), tries.len(), match s(r, "status") {
+        "answered" => "確定",
+        "unanswerable" => "範囲外と判定",
+        _ => "失敗",
+    }));
+    for t in &tries {
+        let errs = arr(t, "errors");
+        if errs.is_empty() {
+            continue;
+        }
+        o.push_str(&format!("  {} 回目: 差し戻し\n", t["n"]));
+        for e in errs {
+            let c = strs(e, "candidates");
+            o.push_str(&format!("    {}: {}{}\n", s(e, "at"), s(e, "message"), if c.is_empty() { String::new() } else { format!("（候補: {}）", c.join(", ")) }));
+        }
+    }
+    match s(r, "status") {
+        "unanswerable" => o.push_str(&format!("答えられません: {}\n", s(r, "reason"))),
+        "translation_failed" => o.push_str(&format!("翻訳できませんでした: {}\n", s(r, "reason"))),
+        _ => {}
+    }
+    if let Some(t) = r.get("translation") {
+        o.push_str(&format!("  操作: {} {}\n", s(t, "op"), s(t, "goal")));
+        for x in strs(t, "steps") {
+            o.push_str(&format!("  手順: {x}\n"));
+        }
+        for f in arr(t, "facts") {
+            if s(f, "kind") == "known" {
+                o.push_str(&format!("  事実（既知のため追加せず）: {}\n", s(f, "atom")));
+            } else if s(f, "kind") == "fact" {
+                o.push_str(&format!("  事実: {}  根拠「{}」\n", s(f, "atom"), s(f, "quote")));
+            } else {
+                o.push_str(&format!("  仮定（未確認）: {} — {}\n", s(f, "atom"), s(f, "reason")));
+            }
+        }
+        for a in arr(t, "answers") {
+            o.push_str(&format!("  回答: ?{} = {}  根拠「{}」\n", s(a, "hole"), a["value"], s(a, "quote")));
+        }
+        for a in arr(t, "suggested_answers") {
+            o.push_str(&format!("  回答の候補（使っていません）: ?{} = {} — {}\n", s(a, "hole"), a["value"], s(a, "why_not_applied")));
+        }
+    }
+    o
+}

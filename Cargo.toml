@@ -20,6 +20,7 @@ rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rayon = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = "2"
 
 [profile.release]
 opt-level = 3

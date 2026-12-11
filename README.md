@@ -8,6 +8,7 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 - **Impact Diff:** `daigo diff` で、2 つの版のあいだで結論や制約違反が変わるものをすべて挙げます。
 - **行動の検証と合成:** `action` で状態を変える操作を書き、`verify_plan`（提案された行動列の事前検証と反例）と `plan`（最小コストの行動列）を使えます。
 - **MCP サーバー:** `daigo serve --mcp` で、AI エージェントから照会と検証のツールとして呼べます。
+- **自然言語ゲートウェイ（L3）:** `daigo ask` で、文章を LLM が IR に翻訳し、カーネルが確かめてから実行します。誤りは候補を添えて LLM に差し戻します（CEGIS）。
 - **知識の扱い:** 来歴、有効時間と記録時間（二軸時間）、権限の階梯と `sealed`、モジュールと名前空間、外部データの遅延取得。
 - **証跡:** Decision Receipt（署名つき）と、オフラインでの完全再生。
 
@@ -21,8 +22,9 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 | 証跡 | `src/receipt.rs`（Receipt、ed25519 署名、再生） |
 | CLI | `src/main.rs`、`src/report.rs`（日本語の表示） |
 | MCP | `src/mcp.rs`（JSON-RPC 2.0、標準入出力） |
+| L3 | `src/gateway.rs`（翻訳、グラウンディング、CEGIS、要約の照合） |
 
-カーネルは LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
+カーネル（L0〜L2）は LLM を使いません。同じ入力からは、同じ出力（JSON）が 1 バイトも違わずに出ます。
 
 ## 環境
 
@@ -143,6 +145,44 @@ MCP クライアントの設定例:
 ```json
 { "mcpServers": { "daigo": { "command": "daigo", "args": ["serve", "--mcp", "/path/to/kb"] } } }
 ```
+
+### 自然言語からの照会（L3）
+
+```sh
+daigo ask '依頼 req6: bob が本番の orders テーブルに write したい。変更は 50 行。' packs/iam_guard/kb \
+  --llm ollama:qwen2.5:3b --examples packs/iam_guard/l3_examples.jsonl --valid-at 2026-05-01
+# 翻訳（ollama:qwen2.5:3b、1 回目で確定）
+#   操作: abduce ops.prod_guard.allow("req6")
+#   仮定（未確認）: ops.prod_guard.request("req6", "bob", "write", "prod", "orders") — 「…」から推定（入力にない値: env="prod"）
+#   回答: ?ops.prod_guard.change_rows = 50  根拠「変更は 50 行」
+# （以下、カーネルの判定と証明木）
+```
+
+LLM は翻訳だけをします。判定、数値、証明木はすべてカーネルが出します。
+
+- **LLM:**
+  - `--llm` は `ollama:モデル`、`openai:モデル`（OpenAI 互換 API）、`exec:コマンド` のどれかです。環境変数 `DAIGO_LLM` でも指定できます。
+  - API キーは環境変数 `DAIGO_LLM_API_KEY`（なければ `OPENAI_API_KEY`）から読みます。
+  - `exec:` は `--allow-exec` が必要です。標準入力に `{"messages", "schema"}` を受け取ります。
+- **スキーマ強制:**
+  - 知識ベースの公開の語彙（export された述語、hole、行動）から JSON Schema を作り、LLM の出力をそれに制約します。
+  - 述語名、引数の数、enum の値、整数の範囲は、出力の時点で外れません。
+- **カーネルでの検査:** スキーマを強制できない LLM もあるので、同じ内容をカーネルでも確かめます。誤りは `TranslationError` として、候補（近い名前、enum の値）を添えて差し戻します。差し戻しは `--max-retries`（既定 3）回までです。LLM が前と同じ出力を返したら、その時点で打ち切ります。
+  - 名前、引数の数、型
+  - 既知の値の位置の取り違え（例: 依頼 ID の位置に利用者名）
+  - 入力にも知識ベースにもないゴールの値（わからない値は変数にさせる）
+  - 質問しているゴールそのものを事実として書くこと
+  - verify_plan 以外での手順
+- **範囲外（`Unanswerable`）:** LLM が範囲外と答えたら、差し戻さずにそのまま返します。
+- **グラウンディング:**
+  - 事実は、根拠の引用（`quote`）が入力にそのまま含まれ、すべての値が入力に書かれているときだけ `fact` になります。言い換えた値（「本番」→ `prod`）や、引用が入力にないものは `assume(confirmed: false)` に降格し、理由を残します。
+  - hole への回答は、数や文字列が入力に書かれているときだけ使います。真偽の答えは推定になるので使わず、候補として示します（abduce がその質問を聞きます）。
+  - 知識ベースにすでにある事実は加えません。
+- **翻訳例:** `--examples`（1 行に 1 つ `{"input", "output"}`）で few-shot の例を渡せます。例は読み込むときにカーネルで検査するので、知識ベースと食い違った例は使えません。パックには `packs/iam_guard/l3_examples.jsonl` があります。
+- **要約:** `--explain` で、LLM が判定結果を要約します。判定結果にない名前や数を使った要約は採用しません。
+- **再生:** 翻訳結果は `l3.input` モジュールとして知識ベースに加えてから実行します。そのため Receipt は LLM なしで再生できます。`--save-input` でモジュールを保存でき、`--translate-only` で翻訳と検査だけをします。
+
+qwen2.5:3b（ローカル、RTX 2080 Ti）では、例を渡すと、依頼の判定、行動列の検証、事実の照会、範囲外の判定を 1 回目で正しく翻訳できました（1 件 1 秒前後）。「許可されない依頼はどれ？」を、変数でなく既知の依頼 ID に翻訳するような誤りは残ります。カーネルの検査で防げるのは、入力や知識ベースと食い違う誤りだけです。
 
 ### 外部コマンド（exec:）
 
@@ -294,15 +334,16 @@ query plan(executed("req4")) @budget(max_steps: 3)
 
 ## テスト
 
-- **単体テスト:** `cargo test`、12 件。
+- **単体テスト:** `cargo test`、13 件。
   - 構文の往復（action、plan、verify_plan を含む）、バージョン、日付
   - 否定、三値、sealed、有効期間、「他の値」の記号
   - ストアの失敗時の巻き戻し、過去の時刻での書き込みの拒否
-- **エンドツーエンド:** `tests/run_tests.py`、75 件。
+- **エンドツーエンド:** `tests/run_tests.py`、96 件。
   - パックの全シナリオ
   - Impact Diff（ファイル、有効日、記録時刻の 3 通りと、終了コード）
   - verify_plan（OK、NG と反例、未確定、未確認の仮定）、plan（最小コストの行動列、到達できないゴール）
   - MCP（initialize、通知、tools/list、tools/call、エラー）
+  - L3（台本どおりに答える偽の LLM `tests/fixtures/llm/fake_llm.py` で、差し戻し、打ち切り、範囲外、降格、回答の扱い、循環の検出、要約の照合、翻訳例の検査、Receipt の再生）
   - 安定モデル、再帰、日付計算、複数リテラルの unless、resolver
   - exec の許可・制限時間、優先度（修正案の選択と警告）、文字列の hole
   - Receipt の再生、改ざん・別の鍵での再署名・署名なしの検出、二軸時間ストア、決定性、IR の往復、整形の冪等性
@@ -317,7 +358,10 @@ query plan(executed("req4")) @budget(max_steps: 3)
 - **行動:** 前提が hole しだいの行動を plan で展開すること。行動の効果に条件分岐を書くこと
 - **開発ツール:** `daigo test`（期待値テスト）
 - **データ連携:** 増分 Datalog（Differential Dataflow）、イベントストリーム、クエリをまたぐ TTL キャッシュ
-- **LLM 連携:** 自然言語から IR への翻訳と CEGIS（L3）
+- **LLM 連携:**
+  - 規則（rule、constraint）の自然言語からの翻訳。今の L3 は、照会と入力事実の翻訳だけです
+  - 人間による `assume` の承認と `fact` への昇格（承認者、時刻、署名の記録）
+  - GBNF での文法制約（JSON Schema だけに対応）
 - **運用:** マルチテナント、RBAC、PostgreSQL と RocksDB のストア
 - **その他:**
   - MUS を z3 で抽出すること（今はカーネルでの削除フィルタ）

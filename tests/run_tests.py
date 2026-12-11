@@ -171,6 +171,64 @@ acts = [a["action"] for a in by_id[6]["result"]["structuredContent"]["actions"]]
 check("MCP: describe で行動を一覧できる", "ops.runbook.grant_role" in acts and len(acts) == 5, acts)
 check("MCP: 知らないメソッドと壊れた入力はエラー", by_id[7]["error"]["code"] == -32601 and by_id[None]["error"]["code"] == -32700, (by_id[7], by_id[None]))
 
+# ---------------------------------------------------------------- L3: translation and CEGIS (scripted LLM)
+LLM = ["--llm", "exec:python3 " + os.path.abspath("tests/fixtures/llm/fake_llm.py"), "--allow-exec", *V]
+
+
+def ask(text, *extra):
+    return j("ask", text, K, *LLM, *extra)
+
+
+r = ask("[cegis] req6: bob が prod の orders に write したい。変更は 50 行")
+e1 = {e["at"]: e for e in r["attempts"][0]["errors"]}
+check("L3: 誤りを候補つきで差し戻し、2 回目で確定", r["status"] == "answered" and len(r["attempts"]) == 2 and "ops.prod_guard.allow" in e1["goal.pred"]["candidates"] and "ops.prod_guard.request" in e1["facts[0].pred"]["candidates"] and e1["facts[1].args[3]"]["candidates"] == ["dev", "staging", "prod"], r["attempts"])
+t = r["translation"]
+check("L3: 入力にそのまま書かれた値は事実、数の回答は適用", [f["kind"] for f in t["facts"]] == ["fact"] and t["answers"][0]["value"] == 50 and r["result"]["determined"] and r["result"]["outcome"]["goal_holds"], t)
+r = ask("[same] x")
+check("L3: 同じ出力が返ったら打ち切る", r["status"] == "translation_failed" and len(r["attempts"]) == 2 and "result" not in r, r.get("reason"))
+r = ask("[outside] 明日の天気は？")
+check("L3: 範囲外は差し戻さずにすぐ返す", r["status"] == "unanswerable" and len(r["attempts"]) == 1 and "result" not in r and "天気" in r["reason"], r)
+r = ask("[ja] 依頼 req6: bob が本番の注文テーブルを書き換えたい。50 行。障害対応中で承認済み")
+t = r["translation"]
+check("L3: 言い換えた値は未確認の仮定に降格", t["facts"][0]["kind"] == "assume" and "本番の注文テーブル" in t["facts"][0]["reason"] and 'table="orders"' in t["facts"][0]["reason"], t["facts"])
+check("L3: 真偽の答えは推定なので適用しない", [a["hole"] for a in t["answers"]] == ["ops.prod_guard.change_rows"] and len(t["suggested_answers"]) == 2, t)
+check("L3: 仮定に依存する結論は確認が必要", '"requires_confirmation": true' in json.dumps(r["result"]), r["result"])
+r = ask("[fake-quote] 依頼 req6 を通したい")
+check("L3: 入力にない引用は仮定に降格", r["translation"]["facts"][0]["kind"] == "assume" and "引用" in r["translation"]["facts"][0]["reason"], r["translation"])
+r = ask("[misplaced] req6: bob が prod の orders に write")
+msgs = [e["message"] for e in r["attempts"][0]["errors"]]
+check("L3: 既知の値の位置の誤りを差し戻す", r["status"] == "answered" and any("actor の値" in m for m in msgs), msgs)
+r = ask("[circular] bob は admin ですか？")
+e = r["attempts"][0]["errors"]
+check("L3: ゴールを事実として書いた翻訳は差し戻し、既知の事実は加えない", r["status"] == "answered" and e[0]["at"] == "facts[0]" and [f["kind"] for f in r["translation"]["facts"]] == ["known"] and r["result"]["holds"] == "false", (e, r.get("translation")))
+r = ask("[steps] req2 は？")
+check("L3: verify_plan 以外の手順は差し戻す", r["status"] == "translation_failed" and "verify_plan" in r["attempts"][0]["errors"][0]["message"], r["attempts"])
+r = ask("[plan] bob を管理者にしたい", "--explain")
+check("L3: 行動列の検証に翻訳される", r["translation"]["op"] == "verify_plan" and r["result"]["verdict"] == "ng", r.get("translation"))
+check("L3: 判定結果にない数を使った要約は採用しない", r["explanation"]["accepted"] is False and "999" in r["explanation"]["unsupported"], r.get("explanation"))
+r = ask("[cegis] req6: bob が prod の orders に write したい。変更は 50 行", "--explain")
+check("L3: 判定結果と照合できる要約は採用", r["explanation"]["accepted"], r.get("explanation"))
+r = ask("[json] 許可される依頼は？")
+check("L3: JSON でない出力も差し戻す。ゴールの変数も使える", r["status"] == "answered" and "JSON" in r["attempts"][0]["errors"][0]["message"] and r["translation"]["goal"] == "ops.prod_guard.allow(R)", r["attempts"])
+r = ask("[cegis] req6: bob が prod の orders に write したい。変更は 50 行", "--translate-only")
+check("L3: --translate-only は実行しない", r["status"] == "answered" and "result" not in r, r.keys())
+r = ask("[cegis] req6: bob が prod の orders に write したい。変更は 50 行", "--examples", "packs/iam_guard/l3_examples.jsonl")
+check("L3: パックの翻訳例はカーネルの検査を通る", r["status"] == "answered", r.get("reason"))
+with tempfile.TemporaryDirectory() as td:
+    bad = os.path.join(td, "ex.jsonl")
+    with open(bad, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"input": "x", "output": {"kind": "query", "op": "infer", "goal": {"pred": "ops.prod_guard.alow", "args": ["a"]}}}) + "\n")
+    p = run("ask", "[cegis] x", K, *LLM, "--examples", bad, ok_codes=(2,))
+    check("L3: 知識ベースと合わない翻訳例は読み込まない", "例が知識ベースと合いません" in p.stderr, p.stderr)
+    saved = os.path.join(td, "in.daigo")
+    out = json.loads(run("ask", "[ja] 依頼 req6: bob が本番の注文テーブルを書き換えたい。50 行", K, *LLM, "--save-input", saved, "--receipt", "--state", td, "--json").stdout)
+    text = open(saved, encoding="utf-8").read()
+    check("L3: 翻訳したモジュールを保存できる", "module l3.input" in text and "assume in1: ops.prod_guard.request" in text and run("fmt", saved).returncode == 0, text)
+    rep = json.loads(run("replay", out["receipt_path"], "--state", td, "--json").stdout)
+    check("L3: Receipt は LLM なしで再生が一致", rep["ok"] and rep["result_match"] and rep["proof_match"], rep)
+p = run("ask", "[cegis] x", K, "--llm", "exec:python3 tests/fixtures/llm/fake_llm.py", ok_codes=(2,))
+check("L3: exec: の LLM は --allow-exec がないと動かない", "--allow-exec" in p.stderr, p.stderr)
+
 # ---------------------------------------------------------------- engine features
 r = j("infer", "win(X)", "tests/fixtures/game")
 truth = {x["instance"]: x["truth"] for x in r["rows"]}
