@@ -21,3 +21,5 @@ __pycache__/
 target/
 .daigo/
 *.db
+*.hex
+*.pub

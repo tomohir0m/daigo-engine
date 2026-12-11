@@ -370,3 +370,9 @@ query plan(executed("req4")) @budget(max_steps: 3)
 並列化は、abduce の分岐の評価（rayon）だけです。
 
 旧エンジン（第五世代の経路案内）は `.old/` にあります（git の管理外）。
+
+## ライセンス
+
+Apache License 2.0 です。全文は `LICENSE`、著作権表示は `NOTICE` にあります。
+
+Copyright 2026 Tomohiro MIYAMAE

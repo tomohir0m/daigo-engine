@@ -291,7 +291,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "daigo"
+name = "daigo-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
