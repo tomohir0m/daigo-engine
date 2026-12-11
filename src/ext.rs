@@ -41,8 +41,18 @@ impl ExecPolicy {
         if !self.allow {
             bail_code!(Code::ExecDenied, "{what}: exec: commands are disabled (pass --allow-exec if this knowledge base may run commands)" / "{what}: exec: のコマンド実行は無効です（実行してよい知識ベースなら --allow-exec を付けてください）");
         }
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(cmd);
+        #[cfg(windows)]
+        let mut c = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", cmd]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut c = {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(cmd);
+            c
+        };
         for (k, v) in env {
             c.env(k, v);
         }

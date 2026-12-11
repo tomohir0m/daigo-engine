@@ -1,0 +1,232 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version label for dry-run artifacts (e.g. v0.1.0)'
+        required: false
+        default: 'v0.0.0-dev'
+
+permissions:
+  contents: write
+
+env:
+  CLINGO_VERSION: v5.8.3
+  Z3_VERSION: 5.4.1
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            z3_asset: z3-5.4.1-x64-glibc-2.39
+            archive: tar.gz
+            is_windows: false
+          - target: aarch64-apple-darwin
+            os: macos-15
+            z3_asset: z3-5.4.1-arm64-osx-13.3
+            archive: tar.gz
+            is_windows: false
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            z3_asset: z3-5.4.1-x64-osx-13.3
+            archive: tar.gz
+            is_windows: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            z3_asset: z3-5.4.1-x64-win
+            archive: zip
+            is_windows: true
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.event.inputs.tag || 'v0.0.0-dev' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build daigo release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Cache static clingo binary
+        id: clingo-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clingo-bin
+          key: clingo-${{ env.CLINGO_VERSION }}-${{ matrix.target }}-static
+
+      - name: Build static clingo (Linux)
+        if: steps.clingo-cache.outputs.cache-hit != 'true' && matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bison re2c cmake ninja-build
+          git clone --depth 1 --branch "$CLINGO_VERSION" --recurse-submodules --shallow-submodules https://github.com/potassco/clingo.git "$RUNNER_TEMP/clingo-src"
+          cmake -S "$RUNNER_TEMP/clingo-src" -B "$RUNNER_TEMP/clingo-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCLINGO_BUILD_STATIC=ON \
+            -DCLINGO_BUILD_WITH_PYTHON=OFF \
+            -DCLINGO_BUILD_WITH_LUA=OFF \
+            -DCLINGO_BUILD_APPS=ON
+          cmake --build "$RUNNER_TEMP/clingo-build" --target clingo --parallel
+          mkdir -p "$RUNNER_TEMP/clingo-bin"
+          cp "$RUNNER_TEMP/clingo-build/bin/clingo" "$RUNNER_TEMP/clingo-bin/clingo"
+          strip "$RUNNER_TEMP/clingo-bin/clingo"
+
+      - name: Build static clingo (macOS)
+        if: steps.clingo-cache.outputs.cache-hit != 'true' && startsWith(matrix.os, 'macos-')
+        run: |
+          brew install bison re2c cmake ninja
+          git clone --depth 1 --branch "$CLINGO_VERSION" --recurse-submodules --shallow-submodules https://github.com/potassco/clingo.git "$RUNNER_TEMP/clingo-src"
+          cmake -S "$RUNNER_TEMP/clingo-src" -B "$RUNNER_TEMP/clingo-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCLINGO_BUILD_STATIC=ON \
+            -DCLINGO_BUILD_WITH_PYTHON=OFF \
+            -DCLINGO_BUILD_WITH_LUA=OFF \
+            -DCLINGO_BUILD_APPS=ON \
+            -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison"
+          cmake --build "$RUNNER_TEMP/clingo-build" --target clingo --parallel
+          mkdir -p "$RUNNER_TEMP/clingo-bin"
+          cp "$RUNNER_TEMP/clingo-build/bin/clingo" "$RUNNER_TEMP/clingo-bin/clingo"
+          strip "$RUNNER_TEMP/clingo-bin/clingo"
+
+      - name: Build static clingo (Windows)
+        if: steps.clingo-cache.outputs.cache-hit != 'true' && matrix.is_windows
+        shell: pwsh
+        run: |
+          choco install -y winflexbison3 --no-progress
+          python -m pip install --quiet re2c
+          $bison = (Get-Command win_bison.exe).Source
+          $re2c = (Get-Command re2c.exe).Source
+          git clone --depth 1 --branch $env:CLINGO_VERSION --recurse-submodules --shallow-submodules https://github.com/potassco/clingo.git "$env:RUNNER_TEMP/clingo-src"
+          cmake -S "$env:RUNNER_TEMP/clingo-src" -B "$env:RUNNER_TEMP/clingo-build" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCLINGO_BUILD_STATIC=ON `
+            -DCLINGO_BUILD_WITH_PYTHON=OFF `
+            -DCLINGO_BUILD_WITH_LUA=OFF `
+            -DCLINGO_BUILD_APPS=ON `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            "-DBISON_EXECUTABLE=$bison" `
+            "-DRE2C_EXECUTABLE=$re2c"
+          cmake --build "$env:RUNNER_TEMP/clingo-build" --config Release --target clingo --parallel
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/clingo-bin" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/clingo-build/bin/Release/clingo.exe" "$env:RUNNER_TEMP/clingo-bin/clingo.exe"
+
+      - name: Download z3 binary (Unix)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/z3"
+          curl -fsSL "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/${{ matrix.z3_asset }}.zip" -o "$RUNNER_TEMP/z3.zip"
+          unzip -q "$RUNNER_TEMP/z3.zip" -d "$RUNNER_TEMP/z3"
+          chmod +x "$RUNNER_TEMP/z3/${{ matrix.z3_asset }}/bin/z3"
+
+      - name: Download z3 binary (Windows)
+        if: ${{ matrix.is_windows }}
+        shell: pwsh
+        run: |
+          curl.exe -fsSL "https://github.com/Z3Prover/z3/releases/download/z3-$env:Z3_VERSION/${{ matrix.z3_asset }}.zip" -o "$env:RUNNER_TEMP/z3.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP/z3.zip" -DestinationPath "$env:RUNNER_TEMP/z3" -Force
+
+      - name: Package and smoke-test bundle (Unix)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          NAME="daigo-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          STAGE="$RUNNER_TEMP/stage/$NAME"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/daigo" "$STAGE/daigo"
+          cp "$RUNNER_TEMP/clingo-bin/clingo" "$STAGE/clingo"
+          cp "$RUNNER_TEMP/z3/${{ matrix.z3_asset }}/bin/z3" "$STAGE/z3"
+          chmod +x "$STAGE/daigo" "$STAGE/clingo" "$STAGE/z3"
+          cp -r packs schemas "$STAGE/"
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt README.md "$STAGE/"
+
+          # Verify portable execution using only sibling binaries (empty PATH)
+          env -i HOME="$HOME" "$STAGE/daigo" --version
+          env -i HOME="$HOME" "$STAGE/daigo" infer 'deny("req1")' "$STAGE/packs/iam_guard/kb" --valid-at 2026-05-01 --json > /dev/null
+          env -i HOME="$HOME" "$STAGE/daigo" abduce 'allow("req4")' "$STAGE/packs/iam_guard/kb" --valid-at 2026-05-01 --json > /dev/null
+          env -i HOME="$HOME" "$STAGE/daigo" diagnose "$STAGE/packs/iam_guard/kb" "$STAGE/packs/iam_guard/scenarios/conflict" --valid-at 2026-05-01 --json > /dev/null
+
+          mkdir -p dist
+          tar -C "$RUNNER_TEMP/stage" -czf "dist/${NAME}.tar.gz" "$NAME"
+
+      - name: Package and smoke-test bundle (Windows)
+        if: ${{ matrix.is_windows }}
+        shell: pwsh
+        run: |
+          $name = "daigo-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          $stage = Join-Path "$env:RUNNER_TEMP/stage" $name
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/daigo.exe" "$stage/daigo.exe"
+          Copy-Item "$env:RUNNER_TEMP/clingo-bin/clingo.exe" "$stage/clingo.exe"
+          $z3bin = "$env:RUNNER_TEMP/z3/${{ matrix.z3_asset }}/bin"
+          Copy-Item "$z3bin/z3.exe" "$stage/z3.exe"
+          Get-ChildItem $z3bin -Include "vcruntime140*.dll","msvcp140*.dll","vcomp140.dll" | Copy-Item -Destination $stage
+          Copy-Item -Recurse packs, schemas $stage
+          Copy-Item LICENSE, NOTICE, THIRD_PARTY_LICENSES.txt, README.md $stage
+
+          # Verify portable execution using sibling binaries
+          $daigo = Join-Path $stage "daigo.exe"
+          $kb = Join-Path $stage "packs/iam_guard/kb"
+          $conflict = Join-Path $stage "packs/iam_guard/scenarios/conflict"
+          & $daigo --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $daigo infer 'deny("req1")' $kb --valid-at 2026-05-01 --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $daigo abduce 'allow("req4")' $kb --valid-at 2026-05-01 --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $daigo diagnose $kb $conflict --valid-at 2026-05-01 --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum daigo-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/daigo-*
+            dist/SHA256SUMS.txt

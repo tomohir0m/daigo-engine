@@ -64,6 +64,28 @@ The Rust library API is unstable while `0.x`. External tools and separate reposi
 
 Building with `--no-default-features` strips HTTP and TLS dependencies (`daigo` binary shrinks from 11.3 MB to 8.3 MB). Without `l3`, `daigo ask` is omitted and returns `usage`.
 
+## Install
+
+Prebuilt archives on [GitHub Releases](https://github.com/tomohir0m/daigo-engine/releases) bundle `daigo`, `clingo`, and `z3` for Linux (`x86_64`), macOS (`arm64` / `x86_64`), and Windows (`x86_64`), so no separate solver installation is required.
+
+Linux / macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tomohir0m/daigo-engine/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/tomohir0m/daigo-engine/main/scripts/install.ps1 | iex
+```
+
+From source (requires Rust, `clingo` 5.6+, and `z3` 4.8+):
+
+```sh
+cargo install --git https://github.com/tomohir0m/daigo-engine
+```
+
 ## Building
 
 Requirements:
@@ -78,7 +100,7 @@ cargo build --release   # target/release/daigo
 sh scripts/test.sh      # unit + e2e tests (forwards cargo flags, e.g. --no-default-features)
 ```
 
-`clingo` and `z3` are resolved from `PATH`. Override with `DAIGO_CLINGO` and `DAIGO_Z3` if needed.
+`clingo` and `z3` are resolved in order: `DAIGO_CLINGO` / `DAIGO_Z3`, sibling binaries placed next to `daigo`, then `PATH`.
 
 ### Docker
 

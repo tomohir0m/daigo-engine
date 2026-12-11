@@ -59,6 +59,28 @@ LLM（自然言語の翻訳）と現実のデータのあいだに置く、決�
 
 `--no-default-features` でビルドすると、HTTP と TLS の依存がない軽いコアになります（`daigo` の大きさは 11.3 MB → 8.3 MB）。このとき `daigo ask` はなく、呼ぶと `usage` のエラーになります。
 
+## インストール
+
+[GitHub Releases](https://github.com/tomohir0m/daigo-engine/releases) のアーカイブには `daigo`・`clingo`・`z3` が同梱されています（Linux `x86_64`、macOS `arm64` / `x86_64`、Windows `x86_64`）。ソルバを別途入れる必要はありません。
+
+Linux / macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tomohir0m/daigo-engine/main/scripts/install.sh | sh
+```
+
+Windows（PowerShell）:
+
+```powershell
+irm https://raw.githubusercontent.com/tomohir0m/daigo-engine/main/scripts/install.ps1 | iex
+```
+
+ソースからビルドする場合（Rust、`clingo` 5.6 以降、`z3` 4.8 以降が必要）:
+
+```sh
+cargo install --git https://github.com/tomohir0m/daigo-engine
+```
+
 ## ビルド
 
 必要なもの:
@@ -73,7 +95,7 @@ cargo build --release   # target/release/daigo
 sh scripts/test.sh      # 単体テストとエンドツーエンドテスト（cargo の引数を渡せる。例: --no-default-features）
 ```
 
-clingo と z3 は PATH から探します。別の場所にあるときは、`DAIGO_CLINGO` と `DAIGO_Z3` で指定してください。
+`clingo` と `z3` は `DAIGO_CLINGO` / `DAIGO_Z3`、`daigo` と同じディレクトリのバイナリ、`PATH` の順に探します。
 
 ### Docker
 

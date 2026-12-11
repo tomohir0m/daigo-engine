@@ -96,6 +96,38 @@ pub fn quote(s: &str) -> String {
     o
 }
 
+/// Resolves an external solver binary (`clingo` or `z3`):
+/// 1. Explicit environment variable (`DAIGO_CLINGO` / `DAIGO_Z3`), if set and non-empty.
+/// 2. Sibling binary placed next to the running `daigo` executable (or its canonical target).
+/// 3. Bare command name, resolved via `PATH`.
+pub fn resolve_tool(env_var: &str, name: &str) -> String {
+    if let Ok(v) = std::env::var(env_var) {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(found) = find_sibling(&exe, name) {
+            return found;
+        }
+        if let Ok(real) = exe.canonicalize() {
+            if real != exe {
+                if let Some(found) = find_sibling(&real, name) {
+                    return found;
+                }
+            }
+        }
+    }
+    name.to_string()
+}
+
+fn find_sibling(exe: &std::path::Path, name: &str) -> Option<String> {
+    let dir = exe.parent()?;
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let candidate = dir.join(file);
+    candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +137,19 @@ mod tests {
             assert_eq!(format_date(parse_date(s).unwrap()), s);
         }
         assert!(parse_date("2026-02-30").is_err());
+    }
+
+    #[test]
+    fn sibling_tool_lookup() {
+        let dir = std::env::temp_dir().join(format!("daigo-sibling-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_exe = dir.join(if cfg!(windows) { "daigo.exe" } else { "daigo" });
+        let fake_tool = dir.join(if cfg!(windows) { "z3.exe" } else { "z3" });
+        assert_eq!(find_sibling(&fake_exe, "z3"), None);
+        std::fs::write(&fake_tool, b"").unwrap();
+        assert_eq!(find_sibling(&fake_exe, "z3"), Some(fake_tool.to_string_lossy().into_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

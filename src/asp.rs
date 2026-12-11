@@ -8,7 +8,7 @@ use std::process::Command;
 use crate::contract::Code;
 
 pub fn clingo_bin() -> String {
-    std::env::var("DAIGO_CLINGO").unwrap_or_else(|_| "clingo".into())
+    crate::util::resolve_tool("DAIGO_CLINGO", "clingo")
 }
 
 pub fn clingo_version() -> Option<String> {

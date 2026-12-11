@@ -11,7 +11,7 @@ use crate::contract::Code;
 const DEFAULT_CHECK_MS: u64 = 10_000;
 
 pub fn z3_bin() -> String {
-    std::env::var("DAIGO_Z3").unwrap_or_else(|_| "z3".into())
+    crate::util::resolve_tool("DAIGO_Z3", "z3")
 }
 
 pub fn z3_version() -> Option<String> {
