@@ -494,8 +494,11 @@ impl Compiled {
             r.head.pred = nid;
             r.copy = true;
             for lit in r.body.iter_mut() {
-                if let CLit::Pos(a) = lit {
-                    a.pred = self.copy(a.pred, kind);
+                match lit {
+                    CLit::Pos(a) => a.pred = self.copy(a.pred, kind),
+                    // the assumption-free world also decides what is absent
+                    CLit::Neg(a) if kind == CopyKind::Free => a.pred = self.copy(a.pred, kind),
+                    _ => {}
                 }
             }
             self.rules.push(r);

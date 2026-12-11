@@ -367,7 +367,7 @@ Four modules (`sec.core`, `ops.prod_guard`, `data.ctx`, `ops.runbook`) plus two 
 ## Tests
 
 - Unit tests (`cargo test`): 13 tests (12 without `l3`).
-- End-to-end tests (`tests/run_tests.py`): 158 tests (137 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (126 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/`, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
+- End-to-end tests (`tests/run_tests.py`): 159 tests (138 without `l3`). Checks schema parity with `schemas/`, validates every `--json` output (126 outputs) against its JSON Schema, verifies snapshots in `tests/snapshots/`, and runs a 1,000-node transitive closure benchmark (500,500 derived tuples in ~0.5 s).
 
 ## Not yet implemented
 

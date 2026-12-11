@@ -536,6 +536,16 @@ r = verdict('allow("h4")', inputs["assumed"], expect=4)
 check("入力: 未確認の仮定に依存すると needs_confirmation", r["verdict"] == "needs_confirmation" and r["requires_confirmation"], r)
 r = verdict('allow("h3")', inputs["holes"], "-a", "has_incident=true", "-a", "oncall_ok=true", expect=0)
 check("入力: コマンドラインの回答も併用できる", r["verdict"] == "allow", r)
+with tempfile.TemporaryDirectory() as td:
+    neg = os.path.join(td, "neg.daigo")
+    with open(neg, "w", encoding="utf-8") as f:
+        f.write("module t.neg @version(\"1.0.0\")\nexport ok, known, item\npred item(x: str)\npred known(x: str)\n"
+                "rule r_unknown [authority: team_rule]: unknown(X) when item(X) unless known(X)\n"
+                "rule r_ok [authority: team_rule]: ok(X) when item(X) unless unknown(X)\n")
+    p = run("infer", 'ok("a")', neg, "--input-json", "-", "--verdict", "--json", ok_codes=(4,),
+            stdin=json.dumps({"facts": [{"pred": "item", "args": ["a"]}], "assumptions": [{"pred": "known", "args": ["a"]}]}))
+    r = json.loads(p.stdout)["result"]
+    check("入力: 仮定が unless を打ち消すだけでも needs_confirmation", r["verdict"] == "needs_confirmation" and r["requires_confirmation"], r)
 if SCHEMAS:
     bad = [k for k, v in inputs.items() if not SCHEMAS["input"].is_valid(v)]
     check("入力: 入力の例は input.schema.json に合う", not bad, bad)
