@@ -248,10 +248,11 @@ pub fn schemas() -> BTreeMap<String, J> {
     envelope_schema!(m, "store.assert", StoreWrite);
     envelope_schema!(m, "store.retract", StoreWrite);
     envelope_schema!(m, "keygen", KeygenOut);
+    envelope_schema!(m, "verdict", crate::verdict::VerdictOut);
     #[cfg(feature = "l3")]
     envelope_schema!(m, "ask", crate::gateway::AskOut);
     m.insert("error".into(), pin(output_schema::<ErrorEnvelope>(), "error"));
-    for (name, s) in [("ir", schemars::schema_for!(crate::ir::Program)), ("receipt", schemars::schema_for!(crate::receipt::Receipt))] {
+    for (name, s) in [("ir", schemars::schema_for!(crate::ir::Program)), ("receipt", schemars::schema_for!(crate::receipt::Receipt)), ("input", schemars::schema_for!(crate::input::Input))] {
         let mut j = s.as_value().clone();
         j["$id"] = json!(format!("{name}.schema.json"));
         m.insert(name.into(), j);

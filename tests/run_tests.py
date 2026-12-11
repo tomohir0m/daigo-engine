@@ -47,8 +47,8 @@ def validate(doc, args):
             validate(x, args[1:])
 
 
-def run(*args, ok_codes=(0,)):
-    p = subprocess.run([D, *args], capture_output=True, text=True)
+def run(*args, ok_codes=(0,), stdin=None):
+    p = subprocess.run([D, *args], capture_output=True, text=True, input=stdin)
     if p.returncode not in ok_codes:
         raise AssertionError(f"exit {p.returncode}: {' '.join(args)}\n{p.stderr}")
     if "--json" in args or (args and args[0] == "parse"):
@@ -471,6 +471,67 @@ for name, (args, code) in exits.items():
     p = subprocess.run([D, *args], capture_output=True, text=True)
     check(f"契約: 終了コード {name}", p.returncode == code, (p.returncode, p.stderr[-200:]))
 
+# ---------------------------------------------------------------- structured input and verdicts
+def req(rid, who, act="read", env="prod", table="orders"):
+    return {"pred": "request", "args": [rid, who, act, env, table]}
+
+
+def verdict(goal, inp, *extra, expect):
+    p = run("infer", goal, K, *V, "--input-json", "-", "--verdict", "--json", *extra, ok_codes=(expect,), stdin=json.dumps(inp))
+    return json.loads(p.stdout)["result"]
+
+
+inputs = {
+    "allow": {"facts": [req("h1", "alice")], "source": "hook"},
+    "deny": {"facts": [req("h2", "dave")]},
+    "holes": {"facts": [req("h3", "bob", "write")]},
+    "answered": {"facts": [req("h3", "bob", "write")], "answers": {"has_incident": True, "oncall_ok": True}},
+    "assumed": {"assumptions": [{**req("h4", "alice"), "reason": "推定"}]},
+}
+r = verdict('allow("h1")', inputs["allow"], expect=0)
+check("入力: 標準入力の事実で判定 allow / 終了コード 0", r["verdict"] == "allow" and r["unanswered_holes"] == [], r)
+r = verdict('allow("h2")', inputs["deny"], expect=1)
+check("入力: 凍結アカウントの依頼は deny / 1", r["verdict"] == "deny", r)
+r = verdict('allow("h3")', inputs["holes"], expect=4)
+check("入力: hole しだいなら needs_confirmation / 4（未回答の hole つき）", r["verdict"] == "needs_confirmation" and "?has_incident" in r["unanswered_holes"], r)
+r = verdict('allow("h3")', inputs["answered"], expect=0)
+check("入力: answers で hole に答えると allow", r["verdict"] == "allow", r)
+r = verdict('allow("h4")', inputs["assumed"], expect=4)
+check("入力: 未確認の仮定に依存すると needs_confirmation", r["verdict"] == "needs_confirmation" and r["requires_confirmation"], r)
+r = verdict('allow("h3")', inputs["holes"], "-a", "has_incident=true", "-a", "oncall_ok=true", expect=0)
+check("入力: コマンドラインの回答も併用できる", r["verdict"] == "allow", r)
+if SCHEMAS:
+    bad = [k for k, v in inputs.items() if not SCHEMAS["input"].is_valid(v)]
+    check("入力: 入力の例は input.schema.json に合う", not bad, bad)
+v = json.loads(run("verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--verdict", "--json", ok_codes=(1,)).stdout)["result"]
+check("判定: verify-plan --verdict は違反した制約を返す", v["verdict"] == "deny" and v["violations"] == ["sec.core.c_admin_mfa"] and v["failed_at"] == 1, v)
+p = run("infer", 'allow("h1")', K, *V, "--input-json", "-", "--verdict", ok_codes=(0,), stdin=json.dumps(inputs["allow"]))
+check("判定: 人向けの表示", p.stdout.startswith("判定: allow（許可）"), p.stdout)
+
+for name, inp, code in [
+    ("ルールで導かれる述語は書けない", {"facts": [{"pred": "allow", "args": ["h9"]}]}, "invalid_input"),
+    ("外部データの述語は書けない", {"facts": [{"pred": "batch_running", "args": ["orders"]}]}, "invalid_input"),
+    ("型に合わない値は誤り", {"facts": [req("h9", "alice", "delete")]}, "invalid_input"),
+    ("引数の数の誤り", {"facts": [{"pred": "request", "args": ["h9"]}]}, "invalid_input"),
+    ("知らない欄は誤り", {"fact": []}, "invalid_input"),
+    ("hole への回答の誤り", {"answers": {"change_rows": "many"}}, "invalid_answer"),
+]:
+    p = run("infer", 'allow("h9")', K, *V, "--input-json", "-", "--json", ok_codes=(2,), stdin=json.dumps(inp))
+    check(f"入力: {name}（{code}）", json.loads(p.stdout)["error"]["code"] == code, p.stdout)
+check("入力: diff では使えない（usage）", code_of("diff", K, "--new", NEW, *V, "--input-json", "x.json", expect=2) == "usage")
+
+with tempfile.TemporaryDirectory() as td:
+    f = os.path.join(td, "in.json")
+    with open(f, "w", encoding="utf-8") as fh:
+        json.dump(inputs["deny"], fh)
+    out = json.loads(run("infer", 'allow("h2")', K, *V, "--input-json", f, "--verdict", "--receipt", "--state", td, "--json", ok_codes=(1,)).stdout)
+    check("入力: ファイルからも読める", out["result"]["verdict"] == "deny", out["result"])
+    os.remove(f)
+    rp = run("replay", out["receipt_path"], "--state", td, "--json")
+    check("入力: Receipt は入力ファイルなしで再生できる", json.loads(rp.stdout)["result"]["ok"], rp.stdout)
+    p = run("run", K, "packs/iam_guard/queries.daigo", *V, "--input-json", "-", "--json", ok_codes=(0, 1, 4), stdin=json.dumps(inputs["allow"]))
+    check("入力: run でも全照会に同じ入力を使う", len(json.loads(p.stdout)["result"]["results"]) > 1)
+
 # snapshots: the JSON of these commands must not change unless the schema version changes
 SNAP = "tests/snapshots"
 snaps = {
@@ -482,6 +543,7 @@ snaps = {
     "plan": ["plan", 'sec.admin("bob")', K, *V],
     "diff": ["diff", K, "--new", NEW, *V],
     "run": ["run", K, "packs/iam_guard/queries.daigo", *V],
+    "verdict": ["verify-plan", K, *V, "--step", 'grant_role("bob", "admin")', "--verdict"],
     "error": ["infer", "nope(X)", K],
 }
 os.makedirs(SNAP, exist_ok=True)

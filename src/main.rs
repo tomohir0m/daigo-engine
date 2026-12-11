@@ -5,7 +5,7 @@ mod report;
 
 #[cfg(feature = "l3")]
 use daigo_engine::gateway;
-use daigo_engine::{contract, diff, err_code, ext, ir, kb, ops, receipt, store, syntax};
+use daigo_engine::{bail_code, contract, diff, err_code, ext, input, ir, kb, ops, receipt, store, syntax, verdict};
 
 use contract::{Code, CodeExt};
 use anyhow::{anyhow, bail, Result};
@@ -40,6 +40,9 @@ struct Common {
     /// 回答の JSON ファイル {"name": value}
     #[arg(long)]
     answers_file: Option<PathBuf>,
+    /// 事実・仮定・回答の JSON（- なら標準入力）。形式は schemas/input.schema.json
+    #[arg(long)]
+    input_json: Option<PathBuf>,
     #[arg(long)]
     timeout_ms: Option<u64>,
     #[arg(long)]
@@ -77,6 +80,9 @@ enum Cmd {
     /// 演繹（ゴールと証明木）
     Infer {
         goal: String,
+        /// allow（成り立つ）/ deny（成り立たない）/ needs_confirmation だけを返す（終了コード 0 / 1 / 4）
+        #[arg(long)]
+        verdict: bool,
         #[command(flatten)]
         c: Common,
     },
@@ -101,6 +107,9 @@ enum Cmd {
         /// 最後に成り立つべきゴール
         #[arg(long)]
         goal: Option<String>,
+        /// allow / deny / needs_confirmation だけを返す（終了コード 0 / 1 / 4）
+        #[arg(long)]
+        verdict: bool,
         #[command(flatten)]
         c: Common,
     },
@@ -294,7 +303,36 @@ fn load_program(paths: &[PathBuf]) -> Result<Program> {
     Ok(prog)
 }
 
+/// The `--input-json` document, read once (stdin can be read only once).
+fn input_of(c: &Common) -> Result<Option<&'static input::Input>> {
+    static INPUT: std::sync::OnceLock<input::Input> = std::sync::OnceLock::new();
+    let Some(p) = &c.input_json else { return Ok(None) };
+    if let Some(i) = INPUT.get() {
+        return Ok(Some(i));
+    }
+    let text = if p.as_os_str() == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).code(Code::IoError)?;
+        s
+    } else {
+        std::fs::read_to_string(p).map_err(|e| err_code!(Code::InvalidInput, "{} を読めません: {e}", p.display()))?
+    };
+    let parsed = input::parse(&text)?;
+    Ok(Some(INPUT.get_or_init(|| parsed)))
+}
+
 fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
+    let (prog, known) = base_program(c)?;
+    match input_of(c)? {
+        Some(i) => {
+            let kb = resolve(&prog)?;
+            Ok((input::apply(&prog, &kb, i)?, known))
+        }
+        None => Ok((prog, known)),
+    }
+}
+
+fn base_program(c: &Common) -> Result<(Program, Option<String>)> {
     match &c.db {
         Some(db) => {
             let st = store::Store::open(db).code(Code::StoreError)?;
@@ -315,6 +353,9 @@ fn program_for(c: &Common) -> Result<(Program, Option<String>)> {
 
 /// One side of a diff: the store at a recording time, or the shared files with this side's modules on top.
 fn side_program(c: &Common, own: &[PathBuf], known: Option<&str>) -> Result<(Program, Option<String>)> {
+    if c.input_json.is_some() {
+        bail_code!(Code::Usage, "--input-json は diff では使えません");
+    }
     if let Some(db) = &c.db {
         if !own.is_empty() {
             bail!("--db と --old / --new は一緒に使えません");
@@ -353,7 +394,11 @@ fn answers_for(kb: &kb::Kb, c: &Common) -> Result<BTreeMap<String, Value>> {
             out.insert(n, val);
         }
     }
-    for a in &c.answers {
+    let from_input = match input_of(c)? {
+        Some(i) => input::answer_args(i),
+        None => vec![],
+    };
+    for a in from_input.iter().chain(&c.answers) {
         let (k, v) = a.split_once('=').ok_or_else(|| anyhow!("回答は name=value で書いてください: {a}"))?;
         let (n, val) = ops::parse_answer(kb, k.trim(), v.trim())?;
         out.insert(n, val);
@@ -475,12 +520,7 @@ fn resolve(p: &Program) -> Result<kb::Kb> {
 /// Exit code for an operation's verdict: only verification-type results carry one.
 fn verdict_exit(op: QueryOp, r: &serde_json::Value) -> i32 {
     match op {
-        QueryOp::VerifyPlan => match r.get("verdict").and_then(|v| v.as_str()) {
-            Some("ng") => contract::EXIT_NG,
-            Some("unknown") => contract::EXIT_UNDECIDED,
-            _ if r.get("requires_confirmation") == Some(&serde_json::Value::Bool(true)) => contract::EXIT_UNDECIDED,
-            _ => contract::EXIT_OK,
-        },
+        QueryOp::VerifyPlan => verdict::verdict(op, r).map_or(contract::EXIT_OK, |v| v.verdict.exit()),
         QueryOp::Audit if r.get("ok") == Some(&serde_json::Value::Bool(false)) => contract::EXIT_NG,
         _ => contract::EXIT_OK,
     }
@@ -536,6 +576,27 @@ fn run_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], as_of: &A
     Ok((serde_json::Value::Null, exit))
 }
 
+/// `--verdict`: only allow / deny / needs_confirmation.
+fn verdict_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom]) -> Result<i32> {
+    let (result, rcpt) = run_query(c, op, goal, steps, &AsOf::default(), &Budget::default(), None)?;
+    let v = verdict::verdict(op, &result).ok_or_else(|| anyhow!("{} には判定がありません", op.name()))?;
+    let exit = v.verdict.exit();
+    if c.json {
+        let mut j = contract::envelope("verdict", None, serde_json::to_value(&v)?);
+        if let Some((r, p)) = &rcpt {
+            j["receipt"] = serde_json::to_value(r)?;
+            j["receipt_path"] = serde_json::json!(p.display().to_string());
+        }
+        print_json(&j)?;
+    } else {
+        print!("{}", report::verdict(&serde_json::to_value(&v)?));
+        if let Some((r, p)) = &rcpt {
+            println!("証跡: {}（{}{}）", p.display(), r.receipt_id, if r.signature.is_some() { "、署名あり" } else { "" });
+        }
+    }
+    Ok(exit)
+}
+
 /// A single operation from the command line.
 #[allow(clippy::too_many_arguments)]
 fn one_op(c: &Common, op: QueryOp, goal: Option<&str>, steps: &[Atom], budget: &Budget) -> Result<i32> {
@@ -579,15 +640,24 @@ fn real_main() -> Result<i32> {
             }
         }
         Cmd::Audit(c) => return one_op(&c, QueryOp::Audit, None, &[], &Budget::default()),
-        Cmd::Infer { goal, c } => return one_op(&c, QueryOp::Infer, Some(&goal), &[], &Budget::default()),
+        Cmd::Infer { goal, verdict: true, c } => return verdict_op(&c, QueryOp::Infer, Some(&goal), &[]),
+        Cmd::Infer { goal, c, .. } => return one_op(&c, QueryOp::Infer, Some(&goal), &[], &Budget::default()),
         Cmd::Abduce { goal, c } => return one_op(&c, QueryOp::Abduce, Some(&goal), &[], &Budget::default()),
         Cmd::Diagnose { goal, c } => return one_op(&c, QueryOp::Diagnose, goal.as_deref(), &[], &Budget::default()),
-        Cmd::VerifyPlan { steps, goal, c } => {
+        Cmd::VerifyPlan { steps, goal, verdict, c } => {
             let steps = steps.iter().map(|x| syntax::parse_atom_text(x)).collect::<Result<Vec<_>>>().code(Code::InvalidGoal)?;
+            if verdict {
+                return verdict_op(&c, QueryOp::VerifyPlan, goal.as_deref(), &steps);
+            }
             return one_op(&c, QueryOp::VerifyPlan, goal.as_deref(), &steps, &Budget::default());
         }
         Cmd::Plan { goal, max_steps, c } => return one_op(&c, QueryOp::Plan, Some(&goal), &[], &Budget { max_steps, ..Default::default() }),
-        Cmd::Serve { mcp: _, c } => mcp::serve(&c)?,
+        Cmd::Serve { mcp: _, c } => {
+            if c.input_json.as_deref().is_some_and(|p| p.as_os_str() == "-") {
+                bail_code!(Code::Usage, "serve では標準入力を MCP に使うため、--input-json - は使えません");
+            }
+            mcp::serve(&c)?
+        }
         #[cfg(feature = "l3")]
         Cmd::Ask { text, llm, llm_url, llm_timeout_ms, max_retries, translate_only, explain, save_input, examples, c } => {
             let text = if text == "-" {

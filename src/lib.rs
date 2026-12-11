@@ -17,6 +17,7 @@ pub mod engine;
 pub mod ext;
 #[cfg(feature = "l3")]
 pub mod gateway;
+pub mod input;
 pub mod ir;
 pub mod kb;
 pub mod ops;
@@ -26,3 +27,4 @@ pub mod smt;
 pub mod store;
 pub mod syntax;
 pub mod util;
+pub mod verdict;

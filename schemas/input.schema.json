@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "InputAtom": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "description": "Strings, integers or booleans; dates as \"YYYY-MM-DD\".",
+          "items": true,
+          "type": "array"
+        },
+        "location": {
+          "default": null,
+          "description": "Where the fact came from (recorded in proofs).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pred": {
+          "description": "Predicate; the module may be left out when the name is unique.",
+          "type": "string"
+        },
+        "reason": {
+          "default": null,
+          "description": "Why it is assumed (assumptions only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pred",
+        "args"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "input.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`{\"facts\": [...], \"assumptions\": [...], \"answers\": {...}, \"source\": \"...\"}`",
+  "properties": {
+    "answers": {
+      "additionalProperties": true,
+      "default": {},
+      "description": "Answers to holes: {\"hole\": value}.",
+      "type": "object"
+    },
+    "assumptions": {
+      "description": "Unconfirmed assumptions: conclusions that depend on them require confirmation.",
+      "items": {
+        "$ref": "#/$defs/InputAtom"
+      },
+      "type": "array"
+    },
+    "facts": {
+      "description": "Facts known to be true.",
+      "items": {
+        "$ref": "#/$defs/InputAtom"
+      },
+      "type": "array"
+    },
+    "source": {
+      "default": null,
+      "description": "Recorded as the source of each fact (default \"input\").",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "Input",
+  "type": "object"
+}

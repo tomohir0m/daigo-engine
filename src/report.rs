@@ -464,6 +464,27 @@ pub fn plan(r: &J) -> String {
     o
 }
 
+pub fn verdict(v: &J) -> String {
+    let label = match v["verdict"].as_str().unwrap_or("") {
+        "allow" => "許可",
+        "deny" => "拒否",
+        _ => "要確認",
+    };
+    let mut o = format!("判定: {}（{label}）
+理由: {}
+", v["verdict"].as_str().unwrap_or(""), v["reason"].as_str().unwrap_or(""));
+    let list = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    if !list("violations").is_empty() {
+        o.push_str(&format!("違反する制約: {}
+", list("violations")));
+    }
+    if v["requires_confirmation"] != J::Bool(true) && !list("unanswered_holes").is_empty() {
+        o.push_str(&format!("未回答の hole: {}
+", list("unanswered_holes")));
+    }
+    o
+}
+
 #[cfg(feature = "l3")]
 pub fn ask(r: &J) -> String {
     let mut o = String::new();

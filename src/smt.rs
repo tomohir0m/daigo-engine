@@ -3,6 +3,7 @@
 use anyhow::{Result};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Instant;
 use crate::contract::Code;
 
@@ -19,20 +20,38 @@ pub fn z3_version() -> Option<String> {
     s.split_whitespace().nth(2).map(|v| format!("z3-{v}"))
 }
 
-pub struct Z3 {
+struct Proc {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+pub struct Z3 {
+    p: Option<Proc>,
     pub checks: u64,
     deadline: Option<Instant>,
 }
 
+/// Idle z3 processes, reset after use: starting z3 costs more than most checks.
+static IDLE: Mutex<Vec<Proc>> = Mutex::new(Vec::new());
+const MAX_IDLE: usize = 2;
+
 impl Z3 {
-    /// Each check is limited to the time left (z3 `-t`); past the deadline z3 exits on its own (`-T`).
+    /// Each check is limited to the time left (`timeout`); past the deadline z3 exits on its own (`-T`).
     pub fn start(deadline: Option<Instant>) -> Result<Z3> {
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
         if left == Some(0) {
             bail_code!(Code::SolverError, "時間の上限に達しました");
+        }
+        // a pooled process has no overall limit (-T), so only queries without a deadline reuse one
+        if deadline.is_none() {
+            let reused = IDLE.lock().ok().and_then(|mut v| v.pop());
+            if let Some(p) = reused {
+                let mut z = Z3 { p: Some(p), checks: 0, deadline };
+                if z.send("(set-option :produce-models true)").is_ok() && z.send(&format!("(set-option :timeout {DEFAULT_CHECK_MS})")).is_ok() {
+                    return Ok(z);
+                }
+            }
         }
         let mut cmd = Command::new(z3_bin());
         cmd.args(["-in", "-smt2"]).arg(format!("-t:{}", left.unwrap_or(DEFAULT_CHECK_MS).max(1)));
@@ -47,15 +66,20 @@ impl Z3 {
             .map_err(|e| err_code!(Code::SolverError, "z3 を起動できません（{}）: {e}", z3_bin()))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut z = Z3 { child, stdin, stdout, checks: 0, deadline };
+        let mut z = Z3 { p: Some(Proc { child, stdin, stdout }), checks: 0, deadline };
         z.send("(set-option :produce-models true)")?;
         Ok(z)
     }
 
+    fn proc(&mut self) -> Result<&mut Proc> {
+        self.p.as_mut().ok_or_else(|| err_code!(Code::SolverError, "z3 は終了しています"))
+    }
+
     pub fn send(&mut self, s: &str) -> Result<()> {
-        self.stdin.write_all(s.as_bytes())?;
-        self.stdin.write_all(b"\n")?;
-        self.stdin.flush()?;
+        let p = self.proc()?;
+        p.stdin.write_all(s.as_bytes())?;
+        p.stdin.write_all(b"\n")?;
+        p.stdin.flush()?;
         Ok(())
     }
 
@@ -64,7 +88,7 @@ impl Z3 {
         let mut depth: i64 = 0;
         loop {
             let mut line = String::new();
-            if self.stdout.read_line(&mut line)? == 0 {
+            if self.proc()?.stdout.read_line(&mut line)? == 0 {
                 bail_code!(Code::SolverError, "z3 が途中で終了しました");
             }
             for ch in line.chars() {
@@ -156,12 +180,39 @@ impl Z3 {
     }
 }
 
+impl Z3 {
+    /// Clears all declarations; true when z3 answered in step (nothing left unread).
+    fn reset(&mut self) -> bool {
+        if self.send("(reset)").is_err() || self.send("(echo \"daigo-ready\")").is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        match self.p.as_mut() {
+            Some(p) => matches!(p.stdout.read_line(&mut line), Ok(n) if n > 0) && line.trim().trim_matches('"') == "daigo-ready",
+            None => false,
+        }
+    }
+}
+
 impl Drop for Z3 {
     fn drop(&mut self) {
-        if self.send("(exit)").is_err() || self.expired() {
-            let _ = self.child.kill();
+        if self.deadline.is_none() && self.reset() {
+            if let (Ok(mut idle), Some(p)) = (IDLE.lock(), self.p.take()) {
+                if idle.len() < MAX_IDLE {
+                    idle.push(p);
+                    return;
+                }
+                self.p = Some(p);
+            }
         }
-        let _ = self.child.wait();
+        let expired = self.expired();
+        if let Some(mut p) = self.p.take() {
+            let gone = p.stdin.write_all(b"(exit)\n").and_then(|_| p.stdin.flush()).is_err();
+            if gone || expired {
+                let _ = p.child.kill();
+            }
+            let _ = p.child.wait();
+        }
     }
 }
 
